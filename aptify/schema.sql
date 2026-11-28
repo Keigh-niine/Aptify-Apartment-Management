@@ -3822,3 +3822,75 @@ begin
 end $$;
 
 grant execute on function send_rent_reminder(uuid) to authenticated;
+
+
+-- =====================================================================
+-- 030_tenant_resolve_request.sql
+-- A repair request is now marked RESOLVED by the tenant who sent it (after confirming in an
+-- overlay). The landlord only assigns staff; the request moves to Resolved on their side once
+-- the tenant confirms.
+--
+--   tenant_resolve_request(request)
+--     * only the tenant who sent the request can call it
+--     * works on a request that is still new or assigned
+--     * keeps the assigned staff and visit date
+--     * adds "Marked as resolved by the tenant" to the progress timeline
+--     * tells the landlord
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function tenant_resolve_request(p_request uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v maintenance_requests;
+begin
+  select * into v from maintenance_requests where id = p_request for update;
+  if not found or v.requested_by <> auth.uid() or not is_unit_tenant(v.unit_id) then
+    raise exception 'not_allowed';
+  end if;
+  if v.status = 'resolved' then raise exception 'already_resolved'; end if;
+
+  update maintenance_requests
+     set status = 'resolved', resolved_at = now()
+   where id = p_request;
+
+  insert into maintenance_events (request_id, status, actor_id, note)
+  values (p_request, 'resolved', auth.uid(), 'Marked as resolved by the tenant');
+
+  insert into notifications (recipient_id, type, title, body, maintenance_request_id, unit_id, property_id)
+  select p.owner_id, 'repair_request', 'Repair request resolved', v.title, p_request, v.unit_id, p.id
+    from units u join properties p on p.id = u.property_id
+   where u.id = v.unit_id;
+end $$;
+
+grant execute on function tenant_resolve_request(uuid) to authenticated;
+
+
+-- =====================================================================
+-- 031_landlord_mail.sql
+-- Landlord "Mail". Tenant updates already reach the landlord's inbox:
+--   * a new, reopened or resolved repair request
+--   * a cash payment or receipt that needs review
+--   * a tenant who joined a unit
+-- This adds the one that was missing: a tenant COMMENT on a repair request.
+-- Comments written by the landlord do not notify the landlord.
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function notify_landlord_of_comment() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into notifications (recipient_id, type, title, body, maintenance_request_id, unit_id, property_id)
+  select p.owner_id, 'repair_request', 'New comment on a repair request',
+         mr.title || ': ' || left(new.body, 140), mr.id, u.id, p.id
+    from maintenance_requests mr
+    join units u      on u.id = mr.unit_id
+    join properties p on p.id = u.property_id
+   where mr.id = new.request_id
+     and new.author_id = mr.requested_by;   -- only when the tenant wrote it
+  return new;
+end $$;
+
+drop trigger if exists trg_notify_landlord_of_comment on maintenance_comments;
+create trigger trg_notify_landlord_of_comment
+  after insert on maintenance_comments
+  for each row execute function notify_landlord_of_comment();

@@ -1,32 +1,38 @@
 "use client";
 
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { mailDate } from "@/lib/mail-date";
 import { cap, statusChip, type RequestRow } from "@/lib/tenant-maintenance";
+import { RequestDialog } from "./request-dialog";
 
 const PAGE_SIZE = 50;
 
 export type MaintenanceMailRow = RequestRow & { description: string };
-export type MaintenanceTab = "all" | "open" | "resolved";
+export type MaintenanceTab = "all" | "open" | "assigned" | "resolved";
 
 // Same look as Mail: open requests are bold on white, resolved ones are grey like read mail
 export function MaintenanceInbox({
   rows,
+  userId,
   initialTab = "all",
 }: {
   rows: MaintenanceMailRow[];
+  userId: string;
   initialTab?: MaintenanceTab;
 }) {
   const router = useRouter();
   const [tab, setTab] = useState<MaintenanceTab>(initialTab);
   const [page, setPage] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const open = rows.filter((r) => r.status !== "resolved");
+  const assigned = rows.filter((r) => r.status === "assigned");
   const resolved = rows.filter((r) => r.status === "resolved");
-  const filtered = tab === "open" ? open : tab === "resolved" ? resolved : rows;
+  const filtered =
+    tab === "open" ? open : tab === "assigned" ? assigned : tab === "resolved" ? resolved : rows;
+  const selected = rows.find((r) => r.id === selectedId) ?? null;
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const current = Math.min(page, pages - 1);
@@ -37,10 +43,12 @@ export function MaintenanceInbox({
   const tabs: { value: MaintenanceTab; label: string }[] = [
     { value: "all", label: `All (${rows.length})` },
     { value: "open", label: `Open (${open.length})` },
+    { value: "assigned", label: `Assigned (${assigned.length})` },
     { value: "resolved", label: `Resolved (${resolved.length})` },
   ];
 
   return (
+    <>
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-3 py-2">
@@ -109,9 +117,10 @@ export function MaintenanceInbox({
             const active = r.status !== "resolved";
             return (
               <li key={r.id} className="border-b border-slate-100 last:border-b-0">
-                <Link
-                  href={`/tenant/maintenance/${r.id}`}
-                  className={`flex w-full flex-col gap-0.5 px-4 py-3 text-left text-sm hover:shadow-[inset_1px_0_0_#cbd5e1,inset_-1px_0_0_#cbd5e1,0_1px_2px_rgba(15,23,42,0.15)] sm:flex-row sm:items-center sm:gap-4 ${
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(r.id)}
+                  className={`flex w-full cursor-pointer flex-col gap-0.5 px-4 py-3 text-left text-sm hover:shadow-[inset_1px_0_0_#cbd5e1,inset_-1px_0_0_#cbd5e1,0_1px_2px_rgba(15,23,42,0.15)] sm:flex-row sm:items-center sm:gap-4 ${
                     active ? "bg-white" : "bg-slate-50"
                   }`}
                 >
@@ -152,12 +161,18 @@ export function MaintenanceInbox({
                   >
                     {mailDate(r.created_at)}
                   </span>
-                </Link>
+                </button>
               </li>
             );
           })}
         </ul>
       )}
     </section>
+
+    {/* A request opens as an overlay */}
+    {selected && (
+      <RequestDialog row={selected} userId={userId} onClose={() => setSelectedId(null)} />
+    )}
+    </>
   );
 }

@@ -123,12 +123,13 @@ function StaffList({
         </button>
       </div>
 
+      {/* The list keeps its height and scrolls, so the overlay does not grow with every person added */}
       {staff.length === 0 ? (
         <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
           No staff yet. Add the first person below.
         </p>
       ) : (
-        <ul className="flex flex-col divide-y divide-slate-100 rounded-xl border border-slate-200">
+        <ul className="flex max-h-[17rem] flex-col divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200">
           {staff.map((t) => {
             const openCount = openCounts[t.id] ?? 0;
             const confirming = confirmId === t.id;

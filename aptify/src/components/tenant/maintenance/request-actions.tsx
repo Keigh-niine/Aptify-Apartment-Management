@@ -7,7 +7,15 @@ import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
 
-export function CommentForm({ requestId, userId }: { requestId: string; userId: string }) {
+export function CommentForm({
+  requestId,
+  userId,
+  onDone,
+}: {
+  requestId: string;
+  userId: string;
+  onDone?: () => void; // called after the comment is saved (the overlay reloads its list)
+}) {
   const router = useRouter();
   const toast = useToast();
   const [text, setText] = useState("");
@@ -30,6 +38,7 @@ export function CommentForm({ requestId, userId }: { requestId: string; userId: 
     }
     setText("");
     router.refresh();
+    onDone?.();
   }
 
   return (
@@ -54,7 +63,7 @@ export function CommentForm({ requestId, userId }: { requestId: string; userId: 
   );
 }
 
-export function ReopenButton({ requestId }: { requestId: string }) {
+export function ReopenButton({ requestId, onDone }: { requestId: string; onDone?: () => void }) {
   const router = useRouter();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -70,6 +79,7 @@ export function ReopenButton({ requestId }: { requestId: string }) {
     }
     toast("ok", "Request reopened. Your landlord was notified.");
     router.refresh();
+    onDone?.();
   }
 
   return (
@@ -80,7 +90,7 @@ export function ReopenButton({ requestId }: { requestId: string }) {
 }
 
 // "Mark as resolved": asks first, then tells the landlord the repair is done
-export function ResolveButton({ requestId }: { requestId: string }) {
+export function ResolveButton({ requestId, onDone }: { requestId: string; onDone?: () => void }) {
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -88,11 +98,14 @@ export function ResolveButton({ requestId }: { requestId: string }) {
 
   useEffect(() => {
     if (!open) return;
+    // Capture phase: when this confirmation sits on top of another overlay, Escape closes only this one
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) setOpen(false);
+      if (e.key !== "Escape") return;
+      e.stopImmediatePropagation();
+      if (!busy) setOpen(false);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [open, busy]);
 
   async function resolve() {
@@ -114,6 +127,7 @@ export function ResolveButton({ requestId }: { requestId: string }) {
     setOpen(false);
     toast("ok", "Marked as resolved. Your landlord was notified.");
     router.refresh();
+    onDone?.();
   }
 
   return (

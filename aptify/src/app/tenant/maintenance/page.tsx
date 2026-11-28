@@ -11,7 +11,7 @@ export default async function TenantMaintenancePage({
 }) {
   const { supabase, user, overview } = await getTenantContext();
   const { tab } = await searchParams;
-  const active = tab === "open" || tab === "resolved" ? tab : "all";
+  const active = tab === "open" || tab === "assigned" || tab === "resolved" ? tab : "all";
 
   const hasUnit = !!overview?.has_lease;
 
@@ -58,7 +58,7 @@ export default async function TenantMaintenancePage({
           </div>
         </div>
       ) : (
-        <MaintenanceInbox rows={all} initialTab={active} />
+        <MaintenanceInbox rows={all} userId={user.id} initialTab={active} />
       )}
     </div>
   );

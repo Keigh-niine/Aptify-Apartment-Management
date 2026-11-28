@@ -7,7 +7,7 @@ import {
   Building2,
   LayoutDashboard,
   LogOut,
-  Megaphone,
+  Mail,
   Receipt,
   Settings as SettingsIcon,
   Wrench,
@@ -18,7 +18,7 @@ const nav = [
   { href: "/landlord", label: "Overview", icon: LayoutDashboard, exact: true },
   { href: "/landlord/rent-ledger", label: "Rent ledger", icon: Receipt },
   { href: "/landlord/maintenance", label: "Maintenance", icon: Wrench },
-  { href: "/landlord/announcements", label: "Announcements", icon: Megaphone },
+  { href: "/landlord/mail", label: "Mail", icon: Mail },
   { href: "/landlord/units", label: "Units and invites", icon: Building2 },
   { href: "/landlord/settings", label: "Settings", icon: SettingsIcon },
 ];
@@ -27,10 +27,12 @@ export function Sidebar({
   initials,
   firstName,
   propertyName,
+  unreadCount = 0,
 }: {
   initials: string;
   firstName: string;
   propertyName: string;
+  unreadCount?: number;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const pathname = usePathname();
@@ -87,7 +89,15 @@ export function Sidebar({
                   : "font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-900"
               }`}
             >
-              <Icon className="size-5 shrink-0" aria-hidden />
+              <span className="relative shrink-0">
+                <Icon className="size-5" aria-hidden />
+                {href === "/landlord/mail" && unreadCount > 0 && (
+                  <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-none text-white">
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                    <span className="sr-only"> unread</span>
+                  </span>
+                )}
+              </span>
               <span className={label}>{text}</span>
             </Link>
           );
