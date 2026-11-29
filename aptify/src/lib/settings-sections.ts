@@ -1,7 +1,7 @@
-import { Building2, CreditCard, DoorOpen, ShieldCheck, User, Wallet, type LucideIcon } from "lucide-react";
+import { Building2, CreditCard, DoorOpen, House, ShieldCheck, User, Wallet, type LucideIcon } from "lucide-react";
 
 export type SettingsRole = "landlord" | "tenant";
-export type SectionSlug = "profile" | "security" | "property" | "units" | "gcash" | "maya";
+export type SectionSlug = "profile" | "security" | "property" | "property-info" | "units" | "gcash" | "maya";
 export type SectionGroup = "Account" | "Property" | "Online payment";
 
 export type Section = {
@@ -42,6 +42,15 @@ export const sections: Record<SectionSlug, Section> = {
     group: "Property",
     related: ["units"],
   },
+  "property-info": {
+    slug: "property-info",
+    title: "Property information",
+    hub: "Your landlord, unit and lease details",
+    intro: "See who your landlord is, how to reach them, and the details of your unit and lease. These are set by your landlord.",
+    icon: House,
+    group: "Property",
+    related: [],
+  },
   units: {
     slug: "units",
     title: "Units",
@@ -75,7 +84,7 @@ export const sections: Record<SectionSlug, Section> = {
 
 const bySlugForRole: Record<SettingsRole, SectionSlug[]> = {
   landlord: ["profile", "security", "property", "units", "gcash", "maya"],
-  tenant: ["profile", "security"],
+  tenant: ["profile", "security", "property-info"],
 };
 
 export const groupOrder: SectionGroup[] = ["Account", "Property", "Online payment"];
