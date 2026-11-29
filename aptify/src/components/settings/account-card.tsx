@@ -21,10 +21,10 @@ const copy = {
   },
   tenant: {
     intro:
-      "This permanently deletes your account and everything tied to it. Your landlord will no longer see your payment history.",
+      "This permanently deletes your account and everything tied to it. Your landlord keeps a copy of your payment receipts for their records.",
     items: [
       "Your profile and login",
-      "Your lease, bills, payments and receipts",
+      "Your lease, bills and payments",
       "Your repair requests, photos and comments",
     ],
   },
@@ -59,7 +59,7 @@ export function AccountCard({ role }: { role: "landlord" | "tenant" }) {
   }
 
   return (
-    <SettingsCard title="Account" gap="gap-3">
+    <SettingsCard title="Delete account" gap="gap-3">
       <p className="-mt-1.5 text-[13px] text-slate-500">
         Permanently delete your account and everything tied to it.
       </p>

@@ -182,20 +182,15 @@ export function PaymentCard({
       toast("ok", "Payment details saved.");
       router.refresh();
     } catch (err) {
-      const code = (err as { code?: string } | null)?.code;
-      toast(
-        "err",
-        code === "42P01"
-          ? "Payment details aren't set up in your database yet. Run 006_payment_accounts.sql in Supabase."
-          : "Couldn't save your payment details. Please try again."
-      );
+      console.error("Saving payment details failed:", err);
+      toast("err", "Couldn't save your payment details. Please try again.");
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <SettingsCard title="Payment details">
+    <SettingsCard title="GCash and Maya">
       <p className="-mt-2.5 text-[13px] text-slate-500">
         Tenants see these details when they pay by GCash or Maya. They send the money, enter the
         reference number, and you confirm it in the rent ledger.

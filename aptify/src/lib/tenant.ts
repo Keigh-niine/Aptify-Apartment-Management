@@ -1,3 +1,4 @@
+import { manilaToday } from "@/lib/dates";
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
@@ -16,11 +17,24 @@ export const getTenantContext = cache(async () => {
     supabase.rpc("tenant_overview"),
   ]);
 
+  const overview = (overviewRes.data ?? null) as TenantOverview | null;
+
+  // A landlord with no lease has nothing to see in the tenant area; send them home.
+  // (Someone who is both a landlord and a tenant still gets in once they hold a lease.)
+  if (!overviewRes.error && overview && !overview.has_lease) {
+    const { data: owned } = await supabase
+      .from("properties")
+      .select("id")
+      .eq("owner_id", user.id)
+      .limit(1);
+    if (owned && owned.length > 0) redirect("/landlord");
+  }
+
   return {
     supabase,
     user,
     profile,
-    overview: (overviewRes.data ?? null) as TenantOverview | null,
+    overview,
     overviewError: overviewRes.error?.message ?? null,
   };
 });
@@ -58,6 +72,8 @@ export type TenantOverview =
       unit_label: string;
       property_name: string;
       current_bill: TenantBill | null;
+      unpaid_count?: number; // bills from months that have ended and still have a balance (needs 028)
+      unpaid_total?: number;
       history: {
         id: string;
         billing_period: string;
@@ -80,8 +96,7 @@ export type TenantOverview =
 
 // Whole days from today until a YYYY-MM-DD date. Negative means it is overdue.
 export function daysUntil(iso: string) {
-  const t = new Date();
-  const today = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
+  const today = Date.parse(manilaToday() + "T00:00:00Z");
   return Math.round((Date.parse(iso + "T00:00:00Z") - today) / 86_400_000);
 }
 

@@ -3,7 +3,6 @@ import { createClient } from "@/lib/supabase/server";
 
 export const instant = false;
 
-// Landlords go to their area, everyone else to the tenant home.
 export default async function DashboardPage() {
   const supabase = await createClient();
   const {

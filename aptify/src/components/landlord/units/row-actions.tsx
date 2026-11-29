@@ -10,6 +10,7 @@ import type { RowKind } from "@/lib/units";
 import { DangerDialog } from "@/components/ui/danger-dialog";
 import { removeStorageFiles, type FilePaths } from "@/lib/account";
 import { ConfirmDialog } from "./confirm-dialog";
+import { EditLeaseDialog } from "./edit-lease-dialog";
 
 type Props = {
   kind: RowKind;
@@ -24,7 +25,7 @@ type Props = {
 export function RowActions({ kind, unitId, label, tenantName, leaseId, inviteId, code }: Props) {
   const router = useRouter();
   const toast = useToast();
-  const [dialog, setDialog] = useState<null | "revoke" | "remove">(null);
+  const [dialog, setDialog] = useState<null | "revoke" | "remove" | "edit">(null);
   const [busy, setBusy] = useState(false);
 
   async function run(rpc: string, args: Record<string, string>, okMessage: string) {
@@ -79,14 +80,25 @@ export function RowActions({ kind, unitId, label, tenantName, leaseId, inviteId,
 
   return (
     <>
-      {kind === "occupied" ? (
-        <Button size="sm" variant="outline" onClick={() => setDialog("remove")}>
-          Remove tenant
-        </Button>
-      ) : (
-        <Button size="sm" variant="outline" onClick={() => setDialog("revoke")}>
-          Revoke
-        </Button>
+      <div className="flex items-center gap-2">
+        {leaseId && (
+          <Button size="sm" variant="outline" onClick={() => setDialog("edit")}>
+            Edit lease
+          </Button>
+        )}
+        {kind === "occupied" ? (
+          <Button size="sm" variant="outline" onClick={() => setDialog("remove")}>
+            Remove tenant
+          </Button>
+        ) : (
+          <Button size="sm" variant="outline" onClick={() => setDialog("revoke")}>
+            Revoke
+          </Button>
+        )}
+      </div>
+
+      {dialog === "edit" && leaseId && (
+        <EditLeaseDialog leaseId={leaseId} onClose={() => setDialog(null)} />
       )}
 
       {dialog === "revoke" && inviteId && (
@@ -106,10 +118,10 @@ export function RowActions({ kind, unitId, label, tenantName, leaseId, inviteId,
           intro={`${tenantName ?? "This tenant"} will be removed from ${label} and their account will be deleted. This can't be undone.`}
           items={[
             "Their account and login",
-            "Their lease, bills, payments and receipts",
+            "Their lease, bills and payments",
             "Their repair requests, photos and comments",
           ]}
-          note="If this person also owns a property or rents from another landlord, their account is kept and only their records with you are deleted."
+          note="Receipts they paid stay saved in your Rent ledger. If this person also owns a property or rents from another landlord, their account is kept and only their records with you are deleted."
           confirmLabel="Remove and delete"
           busy={busy}
           onCancel={() => setDialog(null)}

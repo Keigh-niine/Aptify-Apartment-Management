@@ -827,6 +827,9 @@ begin
       select u.id as unit_id, u.label, u.listed_rent,
              l.id as lease_id, l.status as lease_status,
              case when pr.id is not null then pr.first_name || ' ' || pr.last_name end as tenant_name,
+             -- Contact details. Email lives in auth.users, phone in profiles.
+             case when pr.id is not null then (select au.email from auth.users au where au.id = pr.id) end as tenant_email,
+             pr.phone as tenant_phone,
              coalesce(
                (select t.monthly_rent from lease_terms t
                  where t.lease_id = l.id and t.effective_from <= current_date
@@ -834,7 +837,7 @@ begin
                (select t.monthly_rent from lease_terms t
                  where t.lease_id = l.id order by t.effective_from asc limit 1),
                u.listed_rent) as rent,
-             i.id as invite_id, i.code, i.expires_at, i.invitee_name
+             i.id as invite_id, i.code, i.expires_at, i.invitee_name, i.invitee_email
         from units u
         left join leases l on l.unit_id = u.id and l.status in ('pending', 'active')
         left join profiles pr on pr.id = l.tenant_id
@@ -1581,6 +1584,11 @@ begin
                 when py.paid > 0                                          then 'partial'
                 else 'unpaid' end as status,
            coalesce(pend.method::text, lp.method::text) as method,
+           lp.received_on                     as paid_on,
+           -- Lease has not started yet, so there is nothing to bill this month
+           case when b.id is null
+                 and l.start_date > (v_period + interval '1 month' - interval '1 day')::date
+                then l.start_date end as starts_on,
            case when pend.id is not null then pend.amount else it.total - b.discount end as amount,
            case when pend.id is not null then jsonb_build_object(
                   'payment_id',   pend.id,
@@ -1596,9 +1604,17 @@ begin
       join profiles pr  on pr.id = l.tenant_id
       left join bills b on b.lease_id = l.id
        and (b.billing_period = v_period
-            or (b.bill_type = 'move_in' and exists (
-                  select 1 from payments pending_pay
-                   where pending_pay.bill_id = b.id and pending_pay.status = 'pending')))
+            -- A move-in bill stays on the ledger while it is unpaid, has a payment
+            -- waiting, or was paid this month, even if its own month is later.
+            or (b.bill_type = 'move_in' and (
+                  bill_balance(b.id) > 0
+                  or exists (
+                       select 1 from payments x
+                        where x.bill_id = b.id and x.status = 'pending')
+                  or exists (
+                       select 1 from payments x
+                        where x.bill_id = b.id and x.status = 'confirmed'
+                          and date_trunc('month', x.received_on)::date = v_period))))
       cross join lateral (select coalesce(sum(amount), 0) as total
                             from bill_items where bill_id = b.id) it
       cross join lateral (select coalesce(sum(amount), 0) as paid
@@ -1606,7 +1622,7 @@ begin
       left join lateral (select * from payments
                           where bill_id = b.id and status = 'pending'
                           order by created_at desc limit 1) pend on true
-      left join lateral (select method from payments
+      left join lateral (select method, received_on from payments
                           where bill_id = b.id and status = 'confirmed'
                           order by confirmed_at desc limit 1) lp on true
      where u.property_id = p_property
@@ -2058,3 +2074,1823 @@ create policy "payment receipts: landlord view" on storage.objects for select to
 
 create policy "payment receipts: landlord delete" on storage.objects for delete to authenticated
   using (bucket_id = 'payment-receipts' and public.is_landlord_of_tenant(public.receipt_owner_id(name)));
+
+
+
+  -- Migration: invite code throttling (apply once to an existing database)
+
+-- ---------- INVITE CODE THROTTLING ----------------------------------
+-- Failed code guesses are counted per caller. After 10 failures in 15 minutes the
+-- caller is blocked until old attempts age out. Only failures are counted, so a
+-- tenant who types the right code is never slowed down.
+--
+-- "Caller" is the client IP taken from the request headers (best effort: it is only
+-- as trustworthy as the proxy in front of Supabase) and, for redeem_invite, the user id.
+-- For stronger protection, also add CAPTCHA on signup and edge rate limits.
+create table if not exists invite_attempts (
+  id           bigint generated always as identity primary key,
+  key          text not null,                       -- 'ip:1.2.3.4' or 'user:<uuid>'
+  attempted_at timestamptz not null default now()
+);
+create index if not exists invite_attempts_key_time on invite_attempts (key, attempted_at);
+create index if not exists invite_attempts_time     on invite_attempts (attempted_at);
+alter table invite_attempts enable row level security;   -- no policies: only the functions below touch it
+revoke all on invite_attempts from anon, authenticated;
+
+create or replace function _request_ip() returns text
+language plpgsql stable set search_path = public as $$
+declare h json;
+begin
+  begin
+    h := nullif(current_setting('request.headers', true), '')::json;
+  exception when others then
+    h := null;
+  end;
+  return coalesce(
+    nullif(trim(h->>'cf-connecting-ip'), ''),
+    nullif(trim(h->>'x-real-ip'), ''),
+    nullif(trim(split_part(coalesce(h->>'x-forwarded-for', ''), ',', 1)), ''),
+    'unknown'
+  );
+end $$;
+
+create or replace function _invite_blocked(p_keys text[]) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from invite_attempts
+     where key = any(p_keys) and attempted_at > now() - interval '15 minutes'
+     group by key having count(*) >= 10
+  ) $$;
+
+create or replace function _invite_fail(p_keys text[]) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into invite_attempts (key) select unnest(p_keys);
+  -- Housekeeping: now and then, drop attempts older than a day.
+  if random() < 0.02 then
+    delete from invite_attempts where attempted_at < now() - interval '1 day';
+  end if;
+end $$;
+
+revoke execute on function _request_ip()            from public, anon, authenticated;
+revoke execute on function _invite_blocked(text[])  from public, anon, authenticated;
+revoke execute on function _invite_fail(text[])     from public, anon, authenticated;
+
+-- Preview a code before signup. Every kind of bad code (unknown, used, revoked, expired)
+-- gets the same answer, so a guesser learns nothing about which codes exist. If the invite
+-- is locked to an email, the email typed at signup must match.
+create or replace function preview_invite(p_code text, p_email text default null) returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v_inv unit_invites; v jsonb; v_keys text[] := array['ip:' || _request_ip()];
+begin
+  if _invite_blocked(v_keys) then
+    return jsonb_build_object('ok', false, 'error', 'too_many_attempts');
+  end if;
+
+  select * into v_inv from unit_invites where code = upper(trim(p_code));
+  if not found
+     or v_inv.redeemed_at is not null
+     or v_inv.revoked_at  is not null
+     or v_inv.expires_at  <  now() then
+    perform _invite_fail(v_keys);
+    return jsonb_build_object('ok', false, 'error', 'invalid_invite_code');
+  end if;
+  if v_inv.invitee_email is not null
+     and lower(trim(coalesce(p_email, ''))) <> lower(v_inv.invitee_email) then
+    perform _invite_fail(v_keys);
+    return jsonb_build_object('ok', false, 'error', 'invite_email_mismatch');
+  end if;
+
+  select jsonb_build_object(
+    'ok', true,
+    'unit_label',       u.label,
+    'property_name',    p.name,
+    'street_address',   p.street_address,
+    'city',             p.city,
+    'monthly_rent',     t.monthly_rent,
+    'due_day',          t.due_day,
+    'start_date',       l.start_date,
+    'security_deposit', l.security_deposit,
+    'advance_rent',     l.advance_rent,
+    'charges', coalesce((
+        select jsonb_agg(jsonb_build_object('name', c.name, 'mode', c.mode, 'fixed_amount', c.fixed_amount)
+                         order by c.name)
+          from lease_charges c where c.lease_id = l.id and c.active), '[]'::jsonb)
+  ) into v
+  from leases l
+  join units u      on u.id = l.unit_id
+  join properties p on p.id = u.property_id
+  join lateral (select monthly_rent, due_day from lease_terms
+                 where lease_id = l.id order by effective_from desc limit 1) t on true
+  where l.id = v_inv.lease_id;
+
+  return coalesce(v, jsonb_build_object('ok', false, 'error', 'invalid_invite_code'));
+end $$;
+
+revoke execute on function preview_invite(text, text) from public;
+grant  execute on function preview_invite(text, text) to anon, authenticated;
+
+-- Redeeming. A bad code returns NULL instead of raising: a raise would roll back the
+-- failed-attempt record, and the throttle would never fill up. Callers treat NULL as
+-- "invalid code". A blocked caller gets the 'too_many_attempts' exception.
+create or replace function redeem_invite(p_code text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  v_inv unit_invites; v_lease leases; v_owner uuid; v_prop uuid; v_bill uuid; v_email text;
+  v_keys text[];
+begin
+  if auth.uid() is null then raise exception 'not_authenticated'; end if;
+
+  v_keys := array['ip:' || _request_ip(), 'user:' || auth.uid()::text];
+  if _invite_blocked(v_keys) then raise exception 'too_many_attempts'; end if;
+
+  select * into v_inv from unit_invites where code = upper(trim(p_code)) for update;
+  if not found
+     or v_inv.redeemed_at is not null
+     or v_inv.revoked_at  is not null
+     or v_inv.expires_at  <  now() then
+    perform _invite_fail(v_keys);
+    return null;
+  end if;
+
+  if v_inv.invitee_email is not null then
+    select email into v_email from auth.users where id = auth.uid();
+    if lower(coalesce(v_email, '')) <> lower(v_inv.invitee_email) then
+      perform _invite_fail(v_keys);
+      return null;
+    end if;
+  end if;
+
+  update leases set tenant_id = auth.uid(), status = 'active'
+   where id = v_inv.lease_id and tenant_id is null and status = 'pending'
+   returning * into v_lease;
+  if not found then raise exception 'invite_already_used'; end if;
+
+  update unit_invites set redeemed_by = auth.uid(), redeemed_at = now() where id = v_inv.id;
+
+  if v_lease.security_deposit + v_lease.advance_rent > 0 then
+    insert into bills (lease_id, bill_type, billing_period, due_date, created_by)
+    values (v_lease.id, 'move_in', date_trunc('month', v_lease.start_date)::date, current_date, v_inv.created_by)
+    returning id into v_bill;
+
+    if v_lease.security_deposit > 0 then
+      insert into bill_items (bill_id, description, category, amount, sort_order)
+      values (v_bill, 'Security deposit', 'deposit', v_lease.security_deposit, 1);
+    end if;
+    if v_lease.advance_rent > 0 then
+      insert into bill_items (bill_id, description, category, amount, sort_order)
+      values (v_bill, 'Advance rent', 'advance_rent', v_lease.advance_rent, 2);
+    end if;
+  end if;
+
+  select p.owner_id, p.id into v_owner, v_prop
+    from units u join properties p on p.id = u.property_id where u.id = v_lease.unit_id;
+
+  insert into notifications (recipient_id, type, title, body, property_id, unit_id)
+  select v_owner, 'tenant_joined', 'Tenant joined',
+         pr.first_name || ' ' || pr.last_name || ' joined ' || un.label || '.', v_prop, v_lease.unit_id
+    from profiles pr, units un where pr.id = auth.uid() and un.id = v_lease.unit_id;
+
+  return v_lease.id;
+end $$;
+
+-- =====================================================================
+-- 011_monthly_bills.sql
+-- Creates the MONTHLY bills. Before this, only the move-in bill was ever
+-- created (in redeem_invite), so the Rent ledger showed "Not billed" forever.
+-- Safe to run more than once (create or replace + skips existing bills).
+-- =====================================================================
+
+-- Core worker. Makes one monthly bill per active lease for the given month,
+-- skipping leases that already have one. NOT callable from the app.
+create or replace function _generate_bills_for_period(p_period date, p_property uuid default null)
+returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  v_period date := date_trunc('month', p_period)::date;
+  r        record;
+  v_bill   uuid;
+  v_count  int := 0;
+begin
+  for r in
+    select l.id as lease_id, l.tenant_id, l.unit_id, u.property_id, pr.owner_id,
+           t.monthly_rent, t.due_day
+      from leases l
+      join units u       on u.id = l.unit_id
+      join properties pr on pr.id = u.property_id
+      -- the terms that apply to this month (latest one that has started)
+      join lateral (select monthly_rent, due_day
+                      from lease_terms
+                     where lease_id = l.id and effective_from <= v_period
+                     order by effective_from desc limit 1) t on true
+     where l.status = 'active'
+       and l.tenant_id is not null
+       and (p_property is null or u.property_id = p_property)
+       -- advance rent covers the first month, so billing starts the month after
+       and v_period >= (date_trunc('month', l.start_date)
+                        + case when l.advance_rent > 0 then interval '1 month'
+                               else interval '0 month' end)::date
+       and (l.end_date is null or v_period <= l.end_date)
+       and not exists (select 1 from bills b
+                        where b.lease_id = l.id
+                          and b.bill_type = 'monthly'
+                          and b.billing_period = v_period)
+  loop
+    v_bill := null;
+    insert into bills (lease_id, bill_type, billing_period, due_date, created_by)
+    values (r.lease_id, 'monthly', v_period, v_period + (r.due_day - 1), r.owner_id)
+    on conflict (lease_id, billing_period, bill_type) do nothing
+    returning id into v_bill;
+
+    if v_bill is null then continue; end if;   -- someone else just made it
+
+    insert into bill_items (bill_id, description, category, amount, sort_order)
+    values (v_bill, 'Monthly rent', 'rent', r.monthly_rent, 1);
+
+    -- Fixed recurring charges (association dues etc.). Variable charges
+    -- (electricity, water) have no amount yet, so they are not added here.
+    insert into bill_items (bill_id, description, category, amount, sort_order)
+    select v_bill, c.name, c.category, c.fixed_amount,
+           (1 + row_number() over (order by c.name))::smallint
+      from lease_charges c
+     where c.lease_id = r.lease_id and c.active and c.mode = 'fixed';
+
+    insert into notifications (recipient_id, type, title, body, bill_id, unit_id, property_id)
+    values (r.tenant_id, 'bill_issued', 'New bill',
+            'Your bill for ' || to_char(v_period, 'FMMonth YYYY') || ' is ready.',
+            v_bill, r.unit_id, r.property_id);
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end $$;
+
+revoke all on function _generate_bills_for_period(date, uuid) from public, anon, authenticated;
+
+-- Landlord button: "Generate bills" for one month of their own property.
+-- Returns how many bills were created.
+create or replace function generate_monthly_bills(p_property uuid, p_month date default null)
+returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  v_today  date := (now() at time zone 'Asia/Manila')::date;
+  v_period date := date_trunc('month', coalesce(p_month, v_today))::date;
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+  if v_period > date_trunc('month', v_today)::date then raise exception 'future_month'; end if;
+  return _generate_bills_for_period(v_period, p_property);
+end $$;
+
+grant execute on function generate_monthly_bills(uuid, date) to authenticated;
+
+-- Automatic version for every property (used by the schedule below).
+create or replace function generate_all_monthly_bills() returns int
+language sql security definer set search_path = public as $$
+  select _generate_bills_for_period((now() at time zone 'Asia/Manila')::date, null) $$;
+
+revoke all on function generate_all_monthly_bills() from public, anon, authenticated;
+
+
+
+-- =====================================================================
+-- 014_receipt_records.sql
+-- Permanent receipt records for the landlord.
+--
+-- The original `receipts` rows are deleted with the tenant's lease and
+-- payments. `receipt_records` is a self-contained snapshot (names, unit,
+-- amount, items are copied in), so it survives when:
+--   * the landlord removes a tenant
+--   * a tenant deletes their account
+-- It is only deleted if the landlord deletes their own account/property.
+-- Safe to run more than once.
+-- =====================================================================
+
+create table if not exists receipt_records (
+  id            uuid primary key default gen_random_uuid(),
+  property_id   uuid not null references properties(id) on delete cascade,
+  year          int  not null,
+  sequence_no   int  not null,
+  receipt_no    text generated always as ('OR-' || year::text || '-' || lpad(sequence_no::text, 4, '0')) stored,
+  issued_at     timestamptz not null default now(),
+
+  -- Links that are allowed to disappear (kept for tracing while they exist)
+  payment_id    uuid unique references payments(id) on delete set null,
+  tenant_id     uuid references profiles(id) on delete set null,
+
+  -- Snapshot: copied at the time of payment, never changes afterwards
+  tenant_name   text not null,
+  tenant_email  text,
+  unit_label    text not null,
+  property_name text not null,
+  bill_type     bill_type not null,
+  billing_period date not null,
+  amount        numeric(12,2) not null,
+  method        payment_method not null,
+  reference_no  text,
+  received_on   date not null,
+  bill_total    numeric(12,2) not null,
+  balance_after numeric(12,2) not null,
+  items         jsonb not null default '[]'::jsonb,
+
+  unique (property_id, year, sequence_no)
+);
+create index if not exists receipt_records_property_idx on receipt_records(property_id, issued_at desc);
+
+-- Landlords can only READ their own records. Nobody can edit or delete them
+-- from the app; only the functions below write to this table.
+alter table receipt_records enable row level security;
+drop policy if exists receipt_records_owner on receipt_records;
+create policy receipt_records_owner on receipt_records for select using (owns_property(property_id));
+revoke insert, update, delete on receipt_records from anon, authenticated;
+
+-- Issue a receipt AND save its permanent record.
+create or replace function _issue_receipt(p_payment uuid) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_prop uuid; v_year int := extract(year from now())::int; v_no int; v_id uuid;
+begin
+  select pr.id into v_prop
+    from payments pay join bills b on b.id = pay.bill_id join leases l on l.id = b.lease_id
+    join units u on u.id = l.unit_id join properties pr on pr.id = u.property_id
+   where pay.id = p_payment;
+
+  insert into receipt_counters (property_id, year, last_number) values (v_prop, v_year, 1)
+  on conflict (property_id, year) do update set last_number = receipt_counters.last_number + 1
+  returning last_number into v_no;
+
+  insert into receipts (payment_id, property_id, year, sequence_no)
+  values (p_payment, v_prop, v_year, v_no) returning id into v_id;
+
+  insert into receipt_records (
+    property_id, year, sequence_no, issued_at, payment_id, tenant_id,
+    tenant_name, tenant_email, unit_label, property_name,
+    bill_type, billing_period, amount, method, reference_no, received_on,
+    bill_total, balance_after, items)
+  select pr.id, v_year, v_no, now(), pay.id, pay.payer_id,
+         coalesce(nullif(trim(tp.first_name || ' ' || tp.last_name), ''), 'Unknown tenant'),
+         au.email, u.label, pr.name,
+         b.bill_type, b.billing_period, pay.amount, pay.method, pay.reference_no,
+         coalesce(pay.received_on, current_date),
+         (select coalesce(sum(bi.amount), 0) from bill_items bi where bi.bill_id = b.id) - b.discount,
+         bill_balance(b.id),
+         coalesce((select jsonb_agg(jsonb_build_object('description', bi.description, 'amount', bi.amount)
+                                    order by bi.sort_order)
+                     from bill_items bi where bi.bill_id = b.id), '[]'::jsonb)
+    from payments pay
+    join bills b       on b.id = pay.bill_id
+    join leases l      on l.id = b.lease_id
+    join units u       on u.id = l.unit_id
+    join properties pr on pr.id = u.property_id
+    left join profiles tp on tp.id = pay.payer_id
+    left join auth.users au on au.id = pay.payer_id
+   where pay.id = p_payment;
+
+  return v_id;
+end $$;
+revoke execute on function _issue_receipt(uuid) from public, anon, authenticated;
+
+-- Backfill: save a record for every receipt that already exists.
+insert into receipt_records (
+  property_id, year, sequence_no, issued_at, payment_id, tenant_id,
+  tenant_name, tenant_email, unit_label, property_name,
+  bill_type, billing_period, amount, method, reference_no, received_on,
+  bill_total, balance_after, items)
+select rc.property_id, rc.year, rc.sequence_no, rc.issued_at, pay.id, pay.payer_id,
+       coalesce(nullif(trim(tp.first_name || ' ' || tp.last_name), ''), 'Unknown tenant'),
+       au.email, u.label, pr.name,
+       b.bill_type, b.billing_period, pay.amount, pay.method, pay.reference_no,
+       coalesce(pay.received_on, rc.issued_at::date),
+       (select coalesce(sum(bi.amount), 0) from bill_items bi where bi.bill_id = b.id) - b.discount,
+       bill_balance(b.id),
+       coalesce((select jsonb_agg(jsonb_build_object('description', bi.description, 'amount', bi.amount)
+                                  order by bi.sort_order)
+                   from bill_items bi where bi.bill_id = b.id), '[]'::jsonb)
+  from receipts rc
+  join payments pay  on pay.id = rc.payment_id
+  join bills b       on b.id = pay.bill_id
+  join leases l      on l.id = b.lease_id
+  join units u       on u.id = l.unit_id
+  join properties pr on pr.id = rc.property_id
+  left join profiles tp on tp.id = pay.payer_id
+  left join auth.users au on au.id = pay.payer_id
+on conflict (property_id, year, sequence_no) do nothing;
+
+
+-- 015_receipt_records_access.sql
+-- Makes sure the app can READ receipt_records, and refreshes the API's table list.
+-- Safe to run more than once.
+
+grant select on receipt_records to authenticated;
+
+-- Tells Supabase's API (PostgREST) to reload its schema so the new table is visible
+notify pgrst, 'reload schema';
+
+
+-- =====================================================================
+-- 016_receipt_status.sql
+-- Each receipt record now also remembers HOW the payment settled the bill:
+--   fully_paid    the bill is fully paid and the money came on/before the due date
+--   paid_overdue  the bill is fully paid but the money came after the due date
+--   partial       some of the bill is still unpaid after this payment
+-- Decided once when the receipt is issued, so it never changes later.
+-- Safe to run more than once. (Do not re-run 014 after this: it would bring back
+-- the older _issue_receipt without the status.)
+-- =====================================================================
+
+alter table receipt_records add column if not exists due_date  date;
+alter table receipt_records add column if not exists pay_status text not null default 'fully_paid';
+alter table receipt_records drop constraint if exists receipt_records_pay_status_check;
+alter table receipt_records add constraint receipt_records_pay_status_check
+  check (pay_status in ('fully_paid', 'partial', 'paid_overdue'));
+
+create or replace function _issue_receipt(p_payment uuid) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_prop uuid; v_year int := extract(year from now())::int; v_no int; v_id uuid;
+begin
+  select pr.id into v_prop
+    from payments pay join bills b on b.id = pay.bill_id join leases l on l.id = b.lease_id
+    join units u on u.id = l.unit_id join properties pr on pr.id = u.property_id
+   where pay.id = p_payment;
+
+  insert into receipt_counters (property_id, year, last_number) values (v_prop, v_year, 1)
+  on conflict (property_id, year) do update set last_number = receipt_counters.last_number + 1
+  returning last_number into v_no;
+
+  insert into receipts (payment_id, property_id, year, sequence_no)
+  values (p_payment, v_prop, v_year, v_no) returning id into v_id;
+
+  insert into receipt_records (
+    property_id, year, sequence_no, issued_at, payment_id, tenant_id,
+    tenant_name, tenant_email, unit_label, property_name,
+    bill_type, billing_period, amount, method, reference_no, received_on,
+    bill_total, balance_after, items, due_date, pay_status)
+  select pr.id, v_year, v_no, now(), pay.id, pay.payer_id,
+         coalesce(nullif(trim(tp.first_name || ' ' || tp.last_name), ''), 'Unknown tenant'),
+         au.email, u.label, pr.name,
+         b.bill_type, b.billing_period, pay.amount, pay.method, pay.reference_no,
+         coalesce(pay.received_on, current_date),
+         (select coalesce(sum(bi.amount), 0) from bill_items bi where bi.bill_id = b.id) - b.discount,
+         bill_balance(b.id),
+         coalesce((select jsonb_agg(jsonb_build_object('description', bi.description, 'amount', bi.amount)
+                                    order by bi.sort_order)
+                     from bill_items bi where bi.bill_id = b.id), '[]'::jsonb),
+         b.due_date,
+         case when bill_balance(b.id) > 0                              then 'partial'
+              when coalesce(pay.received_on, current_date) > b.due_date then 'paid_overdue'
+              else 'fully_paid' end
+    from payments pay
+    join bills b       on b.id = pay.bill_id
+    join leases l      on l.id = b.lease_id
+    join units u       on u.id = l.unit_id
+    join properties pr on pr.id = u.property_id
+    left join profiles tp on tp.id = pay.payer_id
+    left join auth.users au on au.id = pay.payer_id
+   where pay.id = p_payment;
+
+  return v_id;
+end $$;
+revoke execute on function _issue_receipt(uuid) from public, anon, authenticated;
+
+-- Backfill existing records (uses the balance as it was at the time of that payment)
+update receipt_records rr
+   set due_date = b.due_date,
+       pay_status = case
+         when rr.bill_total - coalesce((select sum(x.amount) from payments x
+                                         where x.bill_id = b.id and x.status = 'confirmed'
+                                           and x.confirmed_at <= pay.confirmed_at), 0) > 0 then 'partial'
+         when rr.received_on > b.due_date then 'paid_overdue'
+         else 'fully_paid' end
+  from payments pay
+  join bills b on b.id = pay.bill_id
+ where pay.id = rr.payment_id and rr.due_date is null;
+
+-- Records whose payment no longer exists: judge by the saved balance
+update receipt_records
+   set pay_status = case when balance_after > 0 then 'partial' else 'fully_paid' end
+ where due_date is null and payment_id is null;
+
+
+-- =====================================================================
+-- 017_protect_receipt_records.sql
+-- Receipt records can only be deleted when the landlord deletes their own
+-- account (which deletes their property, and the records with it).
+-- Nothing else can remove one: not removing a tenant, not a tenant deleting
+-- their account, not any function or app query.
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function _protect_receipt_records() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- While the property still exists, the record must stay.
+  -- When a property is deleted, its records are removed by the cascade and the
+  -- property row is already gone by then, so this lets that through.
+  if exists (select 1 from properties where id = old.property_id) then
+    raise exception 'receipt_records_protected';
+  end if;
+  return old;
+end $$;
+
+drop trigger if exists protect_receipt_records on receipt_records;
+create trigger protect_receipt_records
+  before delete on receipt_records
+  for each row execute function _protect_receipt_records();
+
+
+
+  -- =====================================================================
+-- HARDENING PATCH  (run once in the Supabase SQL editor, ideally on a
+-- staging copy first, then re-test login, signup with an invite code,
+-- paying a bill and confirming a payment)
+-- =====================================================================
+
+-- 1. FUNCTION PERMISSIONS ---------------------------------------------
+-- Postgres lets everyone run a new function, and Supabase also grants it to anon
+-- by default. Signed-out visitors should only be able to run preview_invite.
+revoke execute on all functions in schema public from public, anon;
+
+-- Everyone signed in keeps access (RLS policies and RPCs rely on it)...
+grant execute on all functions in schema public to authenticated;
+
+-- ...except the internal helpers that were deliberately locked down earlier.
+revoke execute on function _issue_receipt(uuid)             from authenticated;
+revoke execute on function _delete_lease_records(uuid)      from authenticated;
+revoke execute on function _purge_user(uuid)                from authenticated;
+revoke execute on function _request_ip()                    from authenticated;
+revoke execute on function _invite_blocked(text[])          from authenticated;
+revoke execute on function _invite_fail(text[])             from authenticated;
+revoke execute on function _generate_bills_for_period(date, uuid) from authenticated;
+revoke execute on function generate_all_monthly_bills()     from authenticated;
+
+-- The one function signed-out visitors need (invite preview on the signup page).
+grant execute on function preview_invite(text, text) to anon;
+
+-- Future functions created in this schema start locked down.
+alter default privileges in schema public revoke execute on functions from public, anon;
+
+-- 2. RECEIPT SCREENSHOTS ----------------------------------------------
+-- Before: tenants could delete or overwrite their own receipt at any time, even
+-- after the landlord confirmed the payment. Now they can upload and view their
+-- own receipts, and delete one only if no pending or confirmed payment uses it.
+drop policy if exists "payment receipts: tenant manage" on storage.objects;
+
+create policy "payment receipts: tenant view" on storage.objects for select to authenticated
+  using (bucket_id = 'payment-receipts' and public.receipt_owner_id(name) = auth.uid());
+
+create policy "payment receipts: tenant upload" on storage.objects for insert to authenticated
+  with check (bucket_id = 'payment-receipts' and public.receipt_owner_id(name) = auth.uid());
+
+create policy "payment receipts: tenant delete unused" on storage.objects for delete to authenticated
+  using (
+    bucket_id = 'payment-receipts'
+    and public.receipt_owner_id(name) = auth.uid()
+    and not exists (
+      select 1 from public.payments p
+       where p.receipt_path = storage.objects.name
+         and p.status in ('pending', 'confirmed')
+    )
+  );
+
+
+
+  -- =====================================================================
+-- RENT LEDGER UPDATE  (run once in the Supabase SQL editor)
+-- Adds peso totals to the ledger stat cards:
+--   rent_expected / rent_collected  -> "72% - P36,000 of P50,000"
+--   pending_amount                  -> money waiting for your confirmation
+-- Removes open_repairs, which belongs on the Overview/Maintenance pages.
+-- Safe to re-run. Existing permissions on the function are kept.
+-- =====================================================================
+
+create or replace function landlord_ledger(p_property uuid, p_month date default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_period  date := date_trunc('month', coalesce(p_month, current_date))::date;
+  v_year    int  := extract(year from now())::int;
+  v_total   numeric;
+  v_paid    numeric;
+  v_pending int;
+  v_pending_amt numeric;
+  v_next    int;
+  v_rows    jsonb;
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+
+  select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) into v_rows
+  from (
+    select l.id as lease_id, b.id as bill_id, b.bill_type, b.billing_period, b.due_date,
+           (pr.first_name || ' ' || pr.last_name) as tenant_name,
+           u.label as unit_label,
+           (it.total - b.discount)            as total_due,
+           py.paid,
+           (it.total - b.discount - py.paid)  as balance,
+           case when b.id is null                                         then 'unbilled'
+                when pend.id is not null                                  then 'pending'
+                when it.total > 0 and it.total - b.discount - py.paid <= 0 then 'paid'
+                when b.due_date < current_date                            then 'overdue'
+                when py.paid > 0                                          then 'partial'
+                else 'unpaid' end as status,
+           coalesce(pend.method::text, lp.method::text) as method,
+           lp.received_on                     as paid_on,
+           -- Lease has not started yet, so there is nothing to bill this month
+           case when b.id is null
+                 and l.start_date > (v_period + interval '1 month' - interval '1 day')::date
+                then l.start_date end as starts_on,
+           case when pend.id is not null then pend.amount else it.total - b.discount end as amount,
+           case when pend.id is not null then jsonb_build_object(
+                  'payment_id',   pend.id,
+                  'amount',       pend.amount,
+                  'method',       pend.method,
+                  'reference_no', pend.reference_no,
+                  'note',         pend.note,
+                  'planned_date', pend.planned_date,
+                  'receipt_path', pend.receipt_path,
+                  'created_at',   pend.created_at) end as pending
+      from leases l
+      join units u      on u.id = l.unit_id
+      join profiles pr  on pr.id = l.tenant_id
+      left join bills b on b.lease_id = l.id
+       and (b.billing_period = v_period
+            -- A move-in bill stays on the ledger while it is unpaid, has a payment
+            -- waiting, or was paid this month, even if its own month is later.
+            or (b.bill_type = 'move_in' and (
+                  bill_balance(b.id) > 0
+                  or exists (
+                       select 1 from payments x
+                        where x.bill_id = b.id and x.status = 'pending')
+                  or exists (
+                       select 1 from payments x
+                        where x.bill_id = b.id and x.status = 'confirmed'
+                          and date_trunc('month', x.received_on)::date = v_period))))
+      cross join lateral (select coalesce(sum(amount), 0) as total
+                            from bill_items where bill_id = b.id) it
+      cross join lateral (select coalesce(sum(amount), 0) as paid
+                            from payments where bill_id = b.id and status = 'confirmed') py
+      left join lateral (select * from payments
+                          where bill_id = b.id and status = 'pending'
+                          order by created_at desc limit 1) pend on true
+      left join lateral (select method, received_on from payments
+                          where bill_id = b.id and status = 'confirmed'
+                          order by confirmed_at desc limit 1) lp on true
+     where u.property_id = p_property
+       and l.status = 'active'
+  ) r;
+
+  -- Rent received = confirmed / billed, monthly bills only
+  with m as (
+    select (select coalesce(sum(amount), 0) from bill_items where bill_id = bl.id) - bl.discount as total,
+           (select coalesce(sum(amount), 0) from payments where bill_id = bl.id and status = 'confirmed') as paid
+      from bills bl
+      join leases l on l.id = bl.lease_id
+      join units u  on u.id = l.unit_id
+     where u.property_id = p_property and l.status = 'active'
+       and bl.bill_type = 'monthly' and bl.billing_period = v_period)
+  select sum(total), sum(least(paid, total)) into v_total, v_paid from m;
+
+  select count(*), coalesce(sum(pay.amount), 0) into v_pending, v_pending_amt
+    from payments pay
+    join bills bl on bl.id = pay.bill_id
+    join leases l on l.id = bl.lease_id
+    join units u  on u.id = l.unit_id
+   where u.property_id = p_property and pay.status = 'pending';
+
+  select coalesce((select last_number from receipt_counters
+                    where property_id = p_property and year = v_year), 0) + 1 into v_next;
+
+  return jsonb_build_object(
+    'month', v_period,
+    'rows', v_rows,
+    'rent_received_pct', case when coalesce(v_total, 0) > 0 then round(100 * v_paid / v_total) end,
+    'rent_expected', coalesce(v_total, 0),
+    'rent_collected', coalesce(v_paid, 0),
+    'pending_count', v_pending,
+    'pending_amount', v_pending_amt,
+    'next_receipt_year', v_year,
+    'next_receipt_number', v_next);
+end $$;
+
+
+
+-- =====================================================================
+-- TENANT "UNPAID BILLS" UPDATE  (run once in the Supabase SQL editor)
+-- tenant_payments() now returns:
+--   current_bill  - this month's bill (the main card)
+--   unpaid_bills  - bills from months that have already ended and still have a
+--                   balance (partial or overdue), one entry per month, oldest first
+-- The month rolls over at midnight Philippine time. Safe to re-run.
+-- =====================================================================
+
+create or replace function tenant_payments() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_lease leases; v_prop uuid; v_open jsonb;
+  v_today date := (now() at time zone 'Asia/Manila')::date;
+  v_month date := date_trunc('month', now() at time zone 'Asia/Manila')::date;
+begin
+  if auth.uid() is null then raise exception 'not_authenticated'; end if;
+
+  select l.* into v_lease from leases l
+   where l.tenant_id = auth.uid() and l.status = 'active'
+   order by l.created_at desc limit 1;
+  if not found then return jsonb_build_object('has_lease', false); end if;
+
+  select u.property_id into v_prop from units u where u.id = v_lease.unit_id;
+
+  -- Every bill that still has a balance, oldest month first. is_past = its month has ended.
+  select coalesce(jsonb_agg(to_jsonb(x) order by x.billing_period, x.due_date), '[]'::jsonb)
+    into v_open
+    from (
+      select b.id as bill_id, b.bill_type, b.billing_period, b.due_date,
+             (it.total - b.discount)           as total_due,
+             py.paid,
+             (it.total - b.discount - py.paid) as balance,
+             coalesce((select jsonb_agg(bi.description order by bi.sort_order)
+                         from bill_items bi where bi.bill_id = b.id), '[]'::jsonb) as item_names,
+             case when pend.id is not null then jsonb_build_object(
+                    'payment_id', pend.id, 'amount', pend.amount,
+                    'method', pend.method, 'created_at', pend.created_at) end as pending,
+             case when pend.id is null then (
+                    select jsonb_build_object(
+                             'reason', rj.rejection_reason, 'message', rj.rejection_message,
+                             'amount', rj.amount, 'method', rj.method)
+                      from payments rj
+                     where rj.bill_id = b.id and rj.status = 'rejected'
+                     order by rj.updated_at desc limit 1) end as rejected,
+             (b.billing_period < v_month)              as is_past,
+             greatest(v_today - b.due_date, 0)         as days_overdue
+        from bills b
+        cross join lateral (select coalesce(sum(amount), 0) as total
+                              from bill_items where bill_id = b.id) it
+        cross join lateral (select coalesce(sum(amount), 0) as paid
+                              from payments where bill_id = b.id and status = 'confirmed') py
+        left join lateral (select * from payments
+                            where bill_id = b.id and status = 'pending'
+                            order by created_at desc limit 1) pend on true
+       where b.lease_id = v_lease.id and (it.total - b.discount - py.paid) > 0
+    ) x;
+
+  return jsonb_build_object(
+    'has_lease', true,
+    'unit_label', (select label from units where id = v_lease.unit_id),
+    'property_name', (select name from properties where id = v_prop),
+
+    -- This month's bill (or a later one): the main card
+    'current_bill', (
+      select e from jsonb_array_elements(v_open) with ordinality t(e, n)
+       where not (e->>'is_past')::boolean
+       order by n limit 1),
+
+    -- Bills from months that have already ended, one entry per month, oldest first
+    'unpaid_bills', coalesce((
+      select jsonb_agg(e order by n)
+        from jsonb_array_elements(v_open) with ordinality t(e, n)
+       where (e->>'is_past')::boolean), '[]'::jsonb),
+
+    'history', coalesce((
+      select jsonb_agg(to_jsonb(h) order by h.created_at desc)
+        from (select pay.id, b.billing_period, b.bill_type, pay.amount, pay.method,
+                     pay.status, pay.created_at, rc.receipt_no
+                from payments pay
+                join bills b on b.id = pay.bill_id
+                left join receipts rc on rc.payment_id = pay.id
+               where b.lease_id = v_lease.id
+               order by pay.created_at desc
+               limit 24) h), '[]'::jsonb)
+  );
+end $$;
+
+
+
+-- =====================================================================
+-- 021_rent_received.sql
+-- "Rent received" on the Overview and the Rent ledger now shows the MONEY received
+-- in the month (every confirmed payment, including move-in payments), not only a
+-- percentage of monthly rent bills. Before, it showed "-" until monthly bills existed.
+--
+-- This replaces landlord_ledger and landlord_overview. landlord_ledger also keeps the
+-- peso totals from your ledger update (rent_expected, rent_collected, pending_amount)
+-- and everything from 012/018 (paid date, "Starts ..." status, move-in rows, Manila time).
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function ph_today() returns date
+language sql stable as $$ select (now() at time zone 'Asia/Manila')::date $$;
+
+create or replace function landlord_ledger(p_property uuid, p_month date default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_period  date := date_trunc('month', coalesce(p_month, ph_today()))::date;
+  v_year    int  := extract(year from ph_today())::int;
+  v_total   numeric;
+  v_paid    numeric;
+  v_pending int;
+  v_pending_amt numeric;
+  v_received numeric;
+  v_repairs int;
+  v_next    int;
+  v_rows    jsonb;
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+
+  select coalesce(jsonb_agg(to_jsonb(r)), '[]'::jsonb) into v_rows
+  from (
+    select l.id as lease_id, b.id as bill_id, b.bill_type, b.billing_period, b.due_date,
+           (pr.first_name || ' ' || pr.last_name) as tenant_name,
+           u.label as unit_label,
+           (it.total - b.discount)            as total_due,
+           py.paid,
+           (it.total - b.discount - py.paid)  as balance,
+           case when b.id is null                                         then 'unbilled'
+                when pend.id is not null                                  then 'pending'
+                when it.total > 0 and it.total - b.discount - py.paid <= 0 then 'paid'
+                when b.due_date < ph_today()                            then 'overdue'
+                when py.paid > 0                                          then 'partial'
+                else 'unpaid' end as status,
+           coalesce(pend.method::text, lp.method::text) as method,
+           lp.received_on                     as paid_on,
+           -- Lease has not started yet, so there is nothing to bill this month
+           case when b.id is null
+                 and l.start_date > (v_period + interval '1 month' - interval '1 day')::date
+                then l.start_date end as starts_on,
+           case when pend.id is not null then pend.amount else it.total - b.discount end as amount,
+           case when pend.id is not null then jsonb_build_object(
+                  'payment_id',   pend.id,
+                  'amount',       pend.amount,
+                  'method',       pend.method,
+                  'reference_no', pend.reference_no,
+                  'note',         pend.note,
+                  'planned_date', pend.planned_date,
+                  'receipt_path', pend.receipt_path,
+                  'created_at',   pend.created_at) end as pending
+      from leases l
+      join units u      on u.id = l.unit_id
+      join profiles pr  on pr.id = l.tenant_id
+      left join bills b on b.lease_id = l.id
+       and (b.billing_period = v_period
+            -- A move-in bill stays on the ledger while it is unpaid, has a payment
+            -- waiting, or was paid this month, even if its own month is later.
+            or (b.bill_type = 'move_in' and (
+                  bill_balance(b.id) > 0
+                  or exists (
+                       select 1 from payments x
+                        where x.bill_id = b.id and x.status = 'pending')
+                  or exists (
+                       select 1 from payments x
+                        where x.bill_id = b.id and x.status = 'confirmed'
+                          and date_trunc('month', x.received_on)::date = v_period))))
+      cross join lateral (select coalesce(sum(amount), 0) as total
+                            from bill_items where bill_id = b.id) it
+      cross join lateral (select coalesce(sum(amount), 0) as paid
+                            from payments where bill_id = b.id and status = 'confirmed') py
+      left join lateral (select * from payments
+                          where bill_id = b.id and status = 'pending'
+                          order by created_at desc limit 1) pend on true
+      left join lateral (select method, received_on from payments
+                          where bill_id = b.id and status = 'confirmed'
+                          order by confirmed_at desc limit 1) lp on true
+     where u.property_id = p_property
+       and l.status = 'active'
+  ) r;
+
+  -- Rent received = confirmed / billed, monthly bills only
+  with m as (
+    select (select coalesce(sum(amount), 0) from bill_items where bill_id = bl.id) - bl.discount as total,
+           (select coalesce(sum(amount), 0) from payments where bill_id = bl.id and status = 'confirmed') as paid
+      from bills bl
+      join leases l on l.id = bl.lease_id
+      join units u  on u.id = l.unit_id
+     where u.property_id = p_property and l.status = 'active'
+       and bl.bill_type = 'monthly' and bl.billing_period = v_period)
+  select sum(total), sum(least(paid, total)) into v_total, v_paid from m;
+
+  -- Money actually received in this month: confirmed payments of any kind
+  -- (monthly rent as well as the move-in bill), by the date they were received.
+  select coalesce(sum(pay.amount), 0) into v_received
+    from payments pay
+    join bills bl on bl.id = pay.bill_id
+    join leases l on l.id = bl.lease_id
+    join units u  on u.id = l.unit_id
+   where u.property_id = p_property
+     and pay.status = 'confirmed'
+     and date_trunc('month', coalesce(pay.received_on, (pay.confirmed_at at time zone 'Asia/Manila')::date))::date = v_period;
+
+  select count(*), coalesce(sum(pay.amount), 0) into v_pending, v_pending_amt
+    from payments pay
+    join bills bl on bl.id = pay.bill_id
+    join leases l on l.id = bl.lease_id
+    join units u  on u.id = l.unit_id
+   where u.property_id = p_property and pay.status = 'pending';
+
+  select count(*) into v_repairs
+    from maintenance_requests mr join units u on u.id = mr.unit_id
+   where u.property_id = p_property and mr.status in ('new', 'assigned');
+
+  select coalesce((select last_number from receipt_counters
+                    where property_id = p_property and year = v_year), 0) + 1 into v_next;
+
+  return jsonb_build_object(
+    'month', v_period,
+    'rows', v_rows,
+    'rent_received_pct', case when coalesce(v_total, 0) > 0 then round(100 * v_paid / v_total) end,
+    'rent_expected', coalesce(v_total, 0),
+    'rent_collected', coalesce(v_paid, 0),
+    'rent_received', v_received,
+    'pending_count', v_pending,
+    'pending_amount', v_pending_amt,
+    'open_repairs', v_repairs,
+    'next_receipt_year', v_year,
+    'next_receipt_number', v_next);
+end $$;
+
+create or replace function landlord_overview(p_property uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_period    date := date_trunc('month', ph_today())::date;
+  v_total     numeric;
+  v_paid      numeric;
+  v_pending   int;
+  v_received  numeric;
+  v_repairs   int;
+  v_vacant    int;
+  v_attention jsonb;
+  v_ann       jsonb;
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+
+  -- Rent received this month = confirmed payments / total billed (monthly bills only)
+  with b as (
+    select coalesce((select sum(amount) from bill_items where bill_id = bl.id), 0) - bl.discount as total,
+           coalesce((select sum(amount) from payments where bill_id = bl.id and status = 'confirmed'), 0) as paid
+      from bills bl
+      join leases l on l.id = bl.lease_id
+      join units u  on u.id = l.unit_id
+     where u.property_id = p_property
+       and bl.bill_type = 'monthly'
+       and bl.billing_period = v_period
+  )
+  select sum(total), sum(least(paid, total)) into v_total, v_paid from b;
+
+  -- Money actually received in this month: confirmed payments of any kind
+  -- (monthly rent as well as the move-in bill), by the date they were received.
+  select coalesce(sum(pay.amount), 0) into v_received
+    from payments pay
+    join bills bl on bl.id = pay.bill_id
+    join leases l on l.id = bl.lease_id
+    join units u  on u.id = l.unit_id
+   where u.property_id = p_property
+     and pay.status = 'confirmed'
+     and date_trunc('month', coalesce(pay.received_on, (pay.confirmed_at at time zone 'Asia/Manila')::date))::date = v_period;
+
+  -- Cash notices waiting for the landlord
+  select count(*) into v_pending
+    from payments pay
+    join bills bl  on bl.id = pay.bill_id
+    join leases l  on l.id = bl.lease_id
+    join units u   on u.id = l.unit_id
+   where u.property_id = p_property and pay.method = 'cash' and pay.status = 'pending';
+
+  -- Repairs not resolved yet
+  select count(*) into v_repairs
+    from maintenance_requests mr
+    join units u on u.id = mr.unit_id
+   where u.property_id = p_property and mr.status in ('new', 'assigned');
+
+  -- Units with no active tenant
+  select count(*) into v_vacant
+    from units u
+   where u.property_id = p_property
+     and not exists (select 1 from leases l where l.unit_id = u.id and l.status = 'active');
+
+  -- "Needs attention": cash notices, new repairs (urgent first), overdue bills
+  select coalesce(jsonb_agg(to_jsonb(a) order by a.priority, a.sort_at desc), '[]'::jsonb)
+    into v_attention
+    from (
+      select * from (
+        select 'cash'::text as kind, pay.id as id, 1 as priority, pay.created_at as sort_at,
+               u.label as unit_label,
+               (pr.first_name || ' ' || pr.last_name)::text as person,
+               pay.amount as amount, null::text as urgency, null::int as days_overdue, null::text as title
+          from payments pay
+          join bills bl on bl.id = pay.bill_id
+          join leases l on l.id = bl.lease_id
+          join units u  on u.id = l.unit_id
+          join profiles pr on pr.id = pay.payer_id
+         where u.property_id = p_property and pay.method = 'cash' and pay.status = 'pending'
+
+        union all
+
+        select 'repair'::text, mr.id, case when mr.urgency = 'urgent' then 2 else 4 end, mr.created_at,
+               u.label, null::text, null::numeric, mr.urgency::text, null::int, mr.title
+          from maintenance_requests mr
+          join units u on u.id = mr.unit_id
+         where u.property_id = p_property and mr.status = 'new'
+
+        union all
+
+        select 'overdue'::text, x.bill_id, 3, x.due_date::timestamptz,
+               x.unit_label, x.person, x.balance, null::text, (ph_today() - x.due_date)::int, null::text
+          from (
+            select bl.id as bill_id, bl.due_date, u.label as unit_label,
+                   (pr.first_name || ' ' || pr.last_name)::text as person,
+                   (it.total - bl.discount - py.paid) as balance
+              from bills bl
+              join leases l on l.id = bl.lease_id
+              join units u  on u.id = l.unit_id
+              join profiles pr on pr.id = l.tenant_id
+              cross join lateral (select coalesce(sum(amount), 0) as total from bill_items where bill_id = bl.id) it
+              cross join lateral (select coalesce(sum(amount), 0) as paid
+                                    from payments where bill_id = bl.id and status = 'confirmed') py
+             where u.property_id = p_property
+               and l.status = 'active'
+               and bl.due_date < ph_today()
+               and (it.total - bl.discount - py.paid) > 0
+          ) x
+      ) q
+      order by priority, sort_at desc
+      limit 6
+    ) a;
+
+  -- Three most recent announcements (sent or draft)
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', a.id, 'title', a.title, 'audience', a.audience, 'status', a.status,
+           'at', coalesce(a.published_at, a.created_at),
+           'unit_count', (select count(*) from announcement_units au where au.announcement_id = a.id)
+         ) order by coalesce(a.published_at, a.created_at) desc), '[]'::jsonb)
+    into v_ann
+    from (
+      select * from announcements
+       where property_id = p_property
+       order by coalesce(published_at, created_at) desc
+       limit 3
+    ) a;
+
+  return jsonb_build_object(
+    'rent_received_pct', case when coalesce(v_total, 0) > 0 then round(100 * v_paid / v_total) end,
+    'rent_received', v_received,
+    'pending_cash', v_pending,
+    'open_repairs', v_repairs,
+    'vacant_units', v_vacant,
+    'attention', v_attention,
+    'announcements', v_ann
+  );
+end $$;
+
+
+
+-- =====================================================================
+-- 024_unpaid_bills_review.sql
+-- Replaces landlord_unpaid_bills (from 022) so each row also carries the lease and the details of a
+-- payment waiting for review, which lets you press "Review payment" right in the Unpaid bills table.
+-- Powers the "Unpaid bills" table in the landlord's Rent ledger: every tenant's bill
+-- (any month, including move-in bills) that still has a balance. Status:
+--   pending  a payment was sent and is waiting for you to confirm
+--   overdue  the due date has passed (Philippine time)
+--   partial  some of it is paid
+--   unpaid   nothing paid yet, not due yet
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function landlord_unpaid_bills(p_property uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+
+  return coalesce((
+    select jsonb_agg(to_jsonb(x) order by x.due_date, x.tenant_name)
+      from (
+        select l.id as lease_id, b.id as bill_id, b.bill_type, b.billing_period, b.due_date,
+               (pr.first_name || ' ' || pr.last_name) as tenant_name,
+               u.label as unit_label,
+               (it.total - b.discount)               as total_due,
+               py.paid,
+               (it.total - b.discount - py.paid)     as balance,
+               case when pend.id is not null            then 'pending'
+                    when b.due_date < ph_today()        then 'overdue'
+                    when py.paid > 0                    then 'partial'
+                    else 'unpaid' end                   as status,
+               greatest(ph_today() - b.due_date, 0)     as days_overdue,
+               case when pend.id is not null then jsonb_build_object(
+                      'payment_id',   pend.id,
+                      'amount',       pend.amount,
+                      'method',       pend.method,
+                      'reference_no', pend.reference_no,
+                      'note',         pend.note,
+                      'planned_date', pend.planned_date,
+                      'receipt_path', pend.receipt_path,
+                      'created_at',   pend.created_at) end as pending
+          from bills b
+          join leases l     on l.id = b.lease_id
+          join units u      on u.id = l.unit_id
+          join profiles pr  on pr.id = l.tenant_id
+          cross join lateral (select coalesce(sum(amount), 0) as total
+                                from bill_items where bill_id = b.id) it
+          cross join lateral (select coalesce(sum(amount), 0) as paid
+                                from payments where bill_id = b.id and status = 'confirmed') py
+          left join lateral (select * from payments
+                              where bill_id = b.id and status = 'pending'
+                              order by created_at desc limit 1) pend on true
+         where u.property_id = p_property
+           and l.status = 'active'
+           and it.total > 0
+           and it.total - b.discount - py.paid > 0
+      ) x
+  ), '[]'::jsonb);
+end $$;
+
+
+-- =====================================================================
+-- 025_create_bills_with_variables.sql
+-- Powers the new "Create bills" screen in the Rent ledger:
+--   landlord_bill_preview  lists the tenants who still need this month's bill, with their
+--                          rent, their FIXED charges (read-only) and their VARIABLE charges
+--                          (the landlord types the amounts).
+--   create_monthly_bills   creates those bills: rent + fixed charges + the variable amounts
+--                          that were entered. A variable amount left blank or 0 is skipped.
+-- Who needs a bill is decided exactly like the old Generate bills button: active lease,
+-- already started (advance rent covers the first month), not ended, no bill for that month yet.
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function landlord_bill_preview(p_property uuid, p_month date default null)
+returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_period date := date_trunc('month', coalesce(p_month, ph_today()))::date;
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+  if v_period > date_trunc('month', ph_today())::date then raise exception 'future_month'; end if;
+
+  return jsonb_build_object(
+    'month', v_period,
+    'bills', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'lease_id',    l.id,
+               'tenant_name', tp.first_name || ' ' || tp.last_name,
+               'unit_label',  u.label,
+               'due_date',    v_period + (t.due_day - 1),
+               'rent',        t.monthly_rent,
+               'fixed', coalesce((
+                   select jsonb_agg(jsonb_build_object(
+                            'charge_id', c.id, 'name', c.name,
+                            'category',  c.category, 'amount', c.fixed_amount) order by c.name)
+                     from lease_charges c
+                    where c.lease_id = l.id and c.active and c.mode = 'fixed'), '[]'::jsonb),
+               'variable', coalesce((
+                   select jsonb_agg(jsonb_build_object(
+                            'charge_id', c.id, 'name', c.name, 'category', c.category) order by c.name)
+                     from lease_charges c
+                    where c.lease_id = l.id and c.active and c.mode = 'variable'), '[]'::jsonb)
+             ) order by u.label)
+        from leases l
+        join units u    on u.id = l.unit_id
+        join profiles tp on tp.id = l.tenant_id
+        join lateral (select monthly_rent, due_day
+                        from lease_terms
+                       where lease_id = l.id and effective_from <= v_period
+                       order by effective_from desc limit 1) t on true
+       where l.status = 'active'
+         and l.tenant_id is not null
+         and u.property_id = p_property
+         and v_period >= (date_trunc('month', l.start_date)
+                          + case when l.advance_rent > 0 then interval '1 month'
+                                 else interval '0 month' end)::date
+         and (l.end_date is null or v_period <= l.end_date)
+         and not exists (select 1 from bills b
+                          where b.lease_id = l.id
+                            and b.bill_type = 'monthly'
+                            and b.billing_period = v_period)
+    ), '[]'::jsonb)
+  );
+end $$;
+
+-- p_entries looks like:
+--   [ { "lease_id": "...", "variables": [ { "charge_id": "...", "amount": 350 }, ... ] }, ... ]
+create or replace function create_monthly_bills(p_property uuid, p_month date, p_entries jsonb default '[]'::jsonb)
+returns int
+language plpgsql security definer set search_path = public as $$
+declare
+  v_period date := date_trunc('month', coalesce(p_month, ph_today()))::date;
+  r        record;
+  c        record;
+  e        jsonb;
+  v        jsonb;
+  v_bill   uuid;
+  v_count  int := 0;
+  v_sort   int;
+  v_amount numeric;
+begin
+  if not owns_property(p_property) then raise exception 'not_allowed'; end if;
+  if v_period > date_trunc('month', ph_today())::date then raise exception 'future_month'; end if;
+
+  for r in
+    select l.id as lease_id, l.tenant_id, l.unit_id, u.property_id, pr.owner_id,
+           t.monthly_rent, t.due_day
+      from leases l
+      join units u       on u.id = l.unit_id
+      join properties pr on pr.id = u.property_id
+      join lateral (select monthly_rent, due_day
+                      from lease_terms
+                     where lease_id = l.id and effective_from <= v_period
+                     order by effective_from desc limit 1) t on true
+     where l.status = 'active'
+       and l.tenant_id is not null
+       and u.property_id = p_property
+       and v_period >= (date_trunc('month', l.start_date)
+                        + case when l.advance_rent > 0 then interval '1 month'
+                               else interval '0 month' end)::date
+       and (l.end_date is null or v_period <= l.end_date)
+       and not exists (select 1 from bills b
+                        where b.lease_id = l.id
+                          and b.bill_type = 'monthly'
+                          and b.billing_period = v_period)
+  loop
+    v_bill := null;
+    insert into bills (lease_id, bill_type, billing_period, due_date, created_by)
+    values (r.lease_id, 'monthly', v_period, v_period + (r.due_day - 1), r.owner_id)
+    on conflict (lease_id, billing_period, bill_type) do nothing
+    returning id into v_bill;
+
+    if v_bill is null then continue; end if;   -- someone else just made it
+
+    insert into bill_items (bill_id, description, category, amount, sort_order)
+    values (v_bill, 'Monthly rent', 'rent', r.monthly_rent, 1);
+
+    -- Fixed charges come straight from the lease (they cannot be changed here)
+    insert into bill_items (bill_id, description, category, amount, sort_order)
+    select v_bill, c2.name, c2.category, c2.fixed_amount,
+           (1 + row_number() over (order by c2.name))::smallint
+      from lease_charges c2
+     where c2.lease_id = r.lease_id and c2.active and c2.mode = 'fixed';
+
+    -- Variable charges: only the amounts the landlord entered for this lease
+    e := null;
+    select elem.value into e
+      from jsonb_array_elements(coalesce(p_entries, '[]'::jsonb)) as elem(value)
+     where elem.value->>'lease_id' = r.lease_id::text
+     limit 1;
+
+    if e is not null then
+      v_sort := 50;
+      for v in select vv.value
+                 from jsonb_array_elements(coalesce(e->'variables', '[]'::jsonb)) as vv(value)
+      loop
+        v_amount := round(coalesce(nullif(v->>'amount', '')::numeric, 0), 2);
+        continue when v_amount <= 0;
+
+        select lc.name, lc.category into c
+          from lease_charges lc
+         where lc.id = (v->>'charge_id')::uuid
+           and lc.lease_id = r.lease_id
+           and lc.active and lc.mode = 'variable';
+
+        if found then
+          insert into bill_items (bill_id, description, category, amount, sort_order)
+          values (v_bill, c.name, c.category, v_amount, v_sort);
+          v_sort := v_sort + 1;
+        end if;
+      end loop;
+    end if;
+
+    insert into notifications (recipient_id, type, title, body, bill_id, unit_id, property_id)
+    values (r.tenant_id, 'bill_issued', 'New bill',
+            'Your bill for ' || to_char(v_period, 'FMMonth YYYY') || ' is ready.',
+            v_bill, r.unit_id, r.property_id);
+
+    v_count := v_count + 1;
+  end loop;
+
+  return v_count;
+end $$;
+
+grant execute on function landlord_bill_preview(uuid, date)        to authenticated;
+grant execute on function create_monthly_bills(uuid, date, jsonb)  to authenticated;
+
+
+-- =====================================================================
+-- 026_edit_lease.sql
+-- Powers the "Edit lease" overlay in Units and invites.
+--
+--   landlord_lease_details(lease)   loads a lease for the form
+--   update_lease(lease, changes)    saves it
+--
+-- What can change, and how:
+--   * Monthly rent and due day: for an ACTIVE lease this adds a new set of terms that applies
+--     from the month you pick (this month or later). Bills that already exist keep their old
+--     amounts, and earlier months are never rewritten. Any change that was scheduled for a
+--     LATER month is replaced by the new one. For a lease still waiting for its tenant,
+--     the first terms are edited directly.
+--   * Charges (water, dues, ...): added, edited or removed. Only bills created from now on use
+--     them. A removed charge is switched off, not deleted.
+--   * End date: optional. No bills are created after it.
+--   * Start date, security deposit and advance rent: only while the tenant has not joined yet
+--     (after that they have already been billed).
+-- Safe to run more than once.
+--
+-- Changes from the first version of this file:
+--   * Start date and end date are saved in ONE statement, so moving the start past the old end
+--     date while setting a new end date no longer fails the date check.
+--   * Renaming a charge to the name of a removed charge no longer fails; the removed one is
+--     renamed out of the way. Charges taken out of the form are switched off first, so a new
+--     charge can reuse their name.
+--   * A rent change scheduled for a later month is now returned as 'scheduled_changes' and is
+--     replaced when you save a new change.
+--   * leases.updated_at is refreshed on every save.
+-- =====================================================================
+
+create or replace function landlord_lease_details(p_lease uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_l     leases;
+  v_prop  uuid;
+  v_terms lease_terms;
+begin
+  select * into v_l from leases where id = p_lease;
+  if not found then raise exception 'not_found'; end if;
+  select property_id into v_prop from units where id = v_l.unit_id;
+  if not owns_property(v_prop) then raise exception 'not_allowed'; end if;
+
+  -- The terms in force today (a lease that has not started yet uses its first terms)
+  select * into v_terms
+    from lease_terms
+   where lease_id = p_lease and (v_l.status = 'pending' or effective_from <= ph_today())
+   order by effective_from desc limit 1;
+  if not found then
+    select * into v_terms from lease_terms where lease_id = p_lease order by effective_from limit 1;
+  end if;
+
+  return jsonb_build_object(
+    'lease_id',         v_l.id,
+    'status',           v_l.status,
+    'unit_label',       (select label from units where id = v_l.unit_id),
+    'tenant_name',      (select first_name || ' ' || last_name from profiles where id = v_l.tenant_id),
+    'start_date',       v_l.start_date,
+    'end_date',         v_l.end_date,
+    'security_deposit', v_l.security_deposit,
+    'advance_rent',     v_l.advance_rent,
+    'monthly_rent',     v_terms.monthly_rent,
+    'due_day',          v_terms.due_day,
+    'has_current_bill', exists (select 1 from bills b
+                                 where b.lease_id = p_lease and b.bill_type = 'monthly'
+                                   and b.billing_period = date_trunc('month', ph_today())::date),
+    -- Changes already scheduled for a later month (active leases only)
+    'scheduled_changes', case when v_l.status = 'active' then coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'effective_from', t.effective_from, 'monthly_rent', t.monthly_rent,
+                 'due_day', t.due_day, 'change_reason', t.change_reason)
+               order by t.effective_from)
+          from lease_terms t
+         where t.lease_id = p_lease and t.effective_from > ph_today()), '[]'::jsonb)
+      else '[]'::jsonb end,
+    'charges', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', c.id, 'name', c.name, 'category', c.category,
+                 'mode', c.mode, 'fixed_amount', c.fixed_amount) order by c.name)
+          from lease_charges c where c.lease_id = p_lease and c.active), '[]'::jsonb)
+  );
+end $$;
+
+-- p_changes (every key is optional):
+--   monthly_rent, due_day, effective_from ('YYYY-MM-01'), change_reason,
+--   end_date (null clears it), start_date, security_deposit, advance_rent (pending leases only),
+--   charges: [ { id?, name, category: utility|fee|other, mode: fixed|variable, fixed_amount } ]
+--            Every charge you want to keep must be in the list; active charges left out are switched off.
+create or replace function update_lease(p_lease uuid, p_changes jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_l         leases;
+  v_prop      uuid;
+  v_uid       uuid := auth.uid();
+  v_today     date := ph_today();
+  v_rent      numeric;
+  v_due       int;
+  v_from      date;
+  v_cur_rent  numeric;
+  v_cur_due   int;
+  v_first     uuid;
+  v_new_start date;
+  v_new_end   date;
+  v_keep      uuid[] := '{}';
+  v_id        uuid;
+  ch          jsonb;
+  v_name      text;
+  v_mode      charge_mode;
+  v_cat       charge_category;
+  v_amt       numeric;
+begin
+  select * into v_l from leases where id = p_lease;
+  if not found then raise exception 'not_found'; end if;
+  select property_id into v_prop from units where id = v_l.unit_id;
+  if not owns_property(v_prop) then raise exception 'not_allowed'; end if;
+  if v_l.status not in ('pending', 'active') then raise exception 'lease_closed'; end if;
+
+  -- ---- start date and end date, saved together so the date check sees both new values
+  v_new_start := v_l.start_date;
+  v_new_end   := v_l.end_date;
+
+  if v_l.status = 'pending' and p_changes->'start_date' is not null then
+    v_new_start := nullif(p_changes->>'start_date', '')::date;
+    if v_new_start is null then raise exception 'invalid_start_date'; end if;
+  end if;
+
+  if p_changes->'end_date' is not null then
+    v_new_end := nullif(p_changes->>'end_date', '')::date;   -- null clears it
+  end if;
+
+  if v_new_end is not null and v_new_end < v_new_start then raise exception 'invalid_end_date'; end if;
+
+  if v_new_start is distinct from v_l.start_date or v_new_end is distinct from v_l.end_date then
+    update leases set start_date = v_new_start, end_date = v_new_end where id = p_lease;
+  end if;
+
+  -- ---- deposit, advance and first terms: only before the tenant has joined
+  if v_l.status = 'pending' then
+    if v_new_start is distinct from v_l.start_date then
+      -- the first terms begin in the same month as the lease
+      update lease_terms set effective_from = date_trunc('month', v_new_start)::date
+       where id = (select id from lease_terms where lease_id = p_lease order by effective_from limit 1);
+    end if;
+    if p_changes->'security_deposit' is not null then
+      update leases set security_deposit = greatest(coalesce((p_changes->>'security_deposit')::numeric, 0), 0)
+       where id = p_lease;
+    end if;
+    if p_changes->'advance_rent' is not null then
+      update leases set advance_rent = greatest(coalesce((p_changes->>'advance_rent')::numeric, 0), 0)
+       where id = p_lease;
+    end if;
+  end if;
+
+  -- ---- monthly rent and due day
+  v_rent := nullif(p_changes->>'monthly_rent', '')::numeric;
+  v_due  := nullif(p_changes->>'due_day', '')::int;
+  if v_rent is not null and v_rent < 0 then raise exception 'invalid_rent'; end if;
+  if v_due is not null and v_due not between 1 and 28 then raise exception 'invalid_due_day'; end if;
+
+  if v_rent is not null or v_due is not null then
+    if v_l.status = 'pending' then
+      select id into v_first from lease_terms where lease_id = p_lease order by effective_from limit 1;
+      update lease_terms
+         set monthly_rent = coalesce(v_rent, monthly_rent),
+             due_day      = coalesce(v_due, due_day)::smallint
+       where id = v_first;
+    else
+      v_from := date_trunc('month', coalesce(nullif(p_changes->>'effective_from', '')::date, v_today))::date;
+      if v_from < date_trunc('month', v_today)::date then raise exception 'invalid_effective_from'; end if;
+
+      select monthly_rent, due_day into v_cur_rent, v_cur_due
+        from lease_terms
+       where lease_id = p_lease and effective_from <= v_from
+       order by effective_from desc limit 1;
+      if not found then
+        select monthly_rent, due_day into v_cur_rent, v_cur_due
+          from lease_terms where lease_id = p_lease order by effective_from limit 1;
+      end if;
+
+      if v_cur_rent is distinct from coalesce(v_rent, v_cur_rent)
+         or v_cur_due is distinct from coalesce(v_due, v_cur_due) then
+        -- A change scheduled for a later month is replaced by this one
+        delete from lease_terms where lease_id = p_lease and effective_from > v_from;
+
+        insert into lease_terms (lease_id, effective_from, monthly_rent, due_day, change_reason, created_by)
+        values (p_lease, v_from, coalesce(v_rent, v_cur_rent), coalesce(v_due, v_cur_due),
+                nullif(trim(coalesce(p_changes->>'change_reason', '')), ''), v_uid)
+        on conflict (lease_id, effective_from) do update
+          set monthly_rent  = excluded.monthly_rent,
+              due_day       = excluded.due_day,
+              change_reason = excluded.change_reason,
+              created_by    = excluded.created_by;
+      end if;
+    end if;
+  end if;
+
+  -- ---- charges
+  if p_changes->'charges' is not null then
+    -- 1. Switch off every active charge that is not in the list, first, so that a new or renamed
+    --    charge can reuse its name. They are kept for history.
+    select coalesce(array_agg((cc.value->>'id')::uuid), '{}') into v_keep
+      from jsonb_array_elements(p_changes->'charges') as cc(value)
+     where nullif(cc.value->>'id', '') is not null;
+
+    update lease_charges set active = false
+     where lease_id = p_lease and active and not (id = any(v_keep));
+
+    -- 2. Add, edit or switch back on the charges in the list
+    for ch in select cc.value from jsonb_array_elements(p_changes->'charges') as cc(value) loop
+      v_name := trim(coalesce(ch->>'name', ''));
+      if v_name = '' then raise exception 'invalid_charge'; end if;
+      v_mode := (ch->>'mode')::charge_mode;
+      v_cat  := (ch->>'category')::charge_category;
+      v_amt  := case when v_mode = 'fixed' then nullif(ch->>'fixed_amount', '')::numeric else null end;
+      if v_mode = 'fixed' and (v_amt is null or v_amt < 0) then raise exception 'invalid_charge'; end if;
+
+      if nullif(ch->>'id', '') is not null then
+        v_id := (ch->>'id')::uuid;
+
+        -- A removed charge that already has this name is renamed out of the way
+        update lease_charges
+           set name = name || ' (removed ' || left(id::text, 8) || ')'
+         where lease_id = p_lease and not active and name = v_name and id <> v_id;
+
+        update lease_charges
+           set name = v_name, category = v_cat, mode = v_mode, fixed_amount = v_amt, active = true
+         where id = v_id and lease_id = p_lease;
+        if not found then raise exception 'invalid_charge'; end if;
+      else
+        -- A charge removed earlier with the same name is switched back on
+        insert into lease_charges (lease_id, name, category, mode, fixed_amount, active)
+        values (p_lease, v_name, v_cat, v_mode, v_amt, true)
+        on conflict (lease_id, name) do update
+          set category = excluded.category, mode = excluded.mode,
+              fixed_amount = excluded.fixed_amount, active = true;
+      end if;
+    end loop;
+  end if;
+
+  update leases set updated_at = now() where id = p_lease;
+end $$;
+
+grant execute on function landlord_lease_details(uuid)  to authenticated;
+grant execute on function update_lease(uuid, jsonb)     to authenticated;
+
+
+-- =====================================================================
+-- 027_remove_auto_bill_generation.sql
+-- Bills are now created only from the "Create bills" screen (025), where the landlord types
+-- the variable charges (water, electricity, ...). Any automatic or one-click generator would
+-- create bills without those amounts, so they are removed:
+--
+--   generate_monthly_bills(property, month)   the old "Generate bills" button
+--   generate_all_monthly_bills()              the optional daily schedule
+--   _generate_bills_for_period(period, prop)  the worker both of them used
+--
+-- It also removes the 'aptify-monthly-bills' schedule if it was ever created. Other scheduled
+-- jobs (for example purge-unverified-signups) are not touched.
+-- Safe to run more than once.
+-- =====================================================================
+
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.unschedule(jobid)
+       from cron.job
+      where jobname = 'aptify-monthly-bills';
+  end if;
+end $$;
+
+drop function if exists generate_monthly_bills(uuid, date);
+drop function if exists generate_all_monthly_bills();
+drop function if exists _generate_bills_for_period(date, uuid);
+
+
+-- =====================================================================
+-- 028_tenant_home_current_bill.sql
+-- Tenant "My Home" screen.
+--
+--   * current_bill is now THIS MONTH's bill (or a later one), the same rule the Payments page
+--     uses. Before, it was the bill with the earliest due date, so a tenant with an old unpaid
+--     bill saw that one instead of the current one.
+--   * Bills from months that have already ended and still have a balance are not hidden:
+--     unpaid_count and unpaid_total tell the screen how many there are and how much is owed,
+--     so it can link to the Payments page.
+--   * history, requests and announcements return more rows (24 / 30 / 30) because the
+--     cards now scroll instead of cutting the list short.
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function tenant_overview() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_lease leases;
+  v_prop  uuid;
+  v_open  jsonb;
+  v_month date := date_trunc('month', now() at time zone 'Asia/Manila')::date;
+begin
+  if auth.uid() is null then raise exception 'not_authenticated'; end if;
+
+  select l.* into v_lease
+    from leases l
+   where l.tenant_id = auth.uid() and l.status = 'active'
+   order by l.created_at desc limit 1;
+
+  if not found then return jsonb_build_object('has_lease', false); end if;
+
+  select u.property_id into v_prop from units u where u.id = v_lease.unit_id;
+
+  -- Every bill that still has a balance, oldest month first. is_past = its month has ended.
+  select coalesce(jsonb_agg(to_jsonb(x) order by x.billing_period, x.due_date), '[]'::jsonb)
+    into v_open
+    from (
+      select b.id as bill_id, b.bill_type, b.billing_period, b.due_date,
+             (it.total - b.discount)           as total_due,
+             py.paid,
+             (it.total - b.discount - py.paid) as balance,
+             case when pend.id is not null then jsonb_build_object(
+                    'payment_id', pend.id, 'amount', pend.amount,
+                    'method', pend.method, 'created_at', pend.created_at) end as pending,
+             case when pend.id is null then (
+                    select jsonb_build_object(
+                             'reason', rj.rejection_reason, 'message', rj.rejection_message,
+                             'amount', rj.amount, 'method', rj.method)
+                      from payments rj
+                     where rj.bill_id = b.id and rj.status = 'rejected'
+                     order by rj.updated_at desc limit 1) end as rejected,
+             (b.billing_period < v_month) as is_past
+        from bills b
+        cross join lateral (select coalesce(sum(amount), 0) as total
+                              from bill_items where bill_id = b.id) it
+        cross join lateral (select coalesce(sum(amount), 0) as paid
+                              from payments where bill_id = b.id and status = 'confirmed') py
+        left join lateral (select * from payments
+                            where bill_id = b.id and status = 'pending'
+                            order by created_at desc limit 1) pend on true
+       where b.lease_id = v_lease.id and (it.total - b.discount - py.paid) > 0
+    ) x;
+
+  return jsonb_build_object(
+    'has_lease', true,
+    'unit_label', (select label from units where id = v_lease.unit_id),
+    'property_name', (select name from properties where id = v_prop),
+
+    -- This month's bill (or a later one) that still has a balance
+    'current_bill', (
+      select e from jsonb_array_elements(v_open) with ordinality t(e, n)
+       where not (e->>'is_past')::boolean
+       order by n limit 1),
+
+    -- Bills from months that have already ended and are still not fully paid
+    'unpaid_count', (select count(*) from jsonb_array_elements(v_open) e
+                      where (e->>'is_past')::boolean),
+    'unpaid_total', (select coalesce(sum((e->>'balance')::numeric), 0)
+                       from jsonb_array_elements(v_open) e
+                      where (e->>'is_past')::boolean),
+
+    'history', coalesce((
+      select jsonb_agg(to_jsonb(h) order by h.created_at desc)
+        from (select pay.id, b.billing_period, b.bill_type, pay.amount, pay.method,
+                     pay.status, pay.created_at
+                from payments pay
+                join bills b on b.id = pay.bill_id
+               where b.lease_id = v_lease.id
+               order by pay.created_at desc
+               limit 24) h), '[]'::jsonb),
+
+    'requests', coalesce((
+      select jsonb_agg(to_jsonb(q) order by q.created_at desc)
+        from (select mr.id, mr.title, mr.category, mr.urgency, mr.status, mr.created_at
+                from maintenance_requests mr
+               where mr.unit_id = v_lease.unit_id and mr.requested_by = auth.uid()
+               order by mr.created_at desc
+               limit 30) q), '[]'::jsonb),
+
+    'announcements', coalesce((
+      select jsonb_agg(to_jsonb(a) order by a.published_at desc)
+        from (select an.id, an.title, an.published_at
+                from announcements an
+               where an.property_id = v_prop
+                 and an.status = 'published'
+                 and (an.audience = 'property'
+                      or exists (select 1 from announcement_units au
+                                  where au.announcement_id = an.id
+                                    and au.unit_id = v_lease.unit_id))
+               order by an.published_at desc
+               limit 30) a), '[]'::jsonb)
+  );
+end $$;
+
+
+-- =====================================================================
+-- 029_rent_reminder_rules.sql
+-- The landlord's "Send reminder" button (Rent ledger, Overview).
+--
+-- send_rent_reminder(bill) now:
+--   * refuses a bill that has nothing left to pay                -> 'nothing_due'
+--   * respects the tenant's "rent reminders" setting             -> 'reminders_off'
+--   * allows ONE reminder per bill every 24 hours                -> 'recently_reminded'
+--   * writes a message with the amount and due date, not a generic line
+-- The tenant sees the reminder in the new Notifications page (bell in the sidebar).
+-- Safe to run more than once.
+-- =====================================================================
+
+create index if not exists notifications_bill_type_created_idx
+  on notifications (bill_id, type, created_at desc);
+
+create or replace function send_rent_reminder(p_bill uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_tenant  uuid;
+  v_unit    uuid;
+  v_prop    uuid;
+  v_due     date;
+  v_period  date;
+  v_balance numeric;
+  v_today   date := (now() at time zone 'Asia/Manila')::date;
+  v_body    text;
+begin
+  if not manages_bill(p_bill) then raise exception 'not_allowed'; end if;
+
+  select l.tenant_id, u.id, u.property_id, b.due_date, b.billing_period,
+         (coalesce((select sum(amount) from bill_items   where bill_id = b.id), 0)
+          - b.discount
+          - coalesce((select sum(amount) from payments where bill_id = b.id and status = 'confirmed'), 0))
+    into v_tenant, v_unit, v_prop, v_due, v_period, v_balance
+    from bills b
+    join leases l on l.id = b.lease_id
+    join units  u on u.id = l.unit_id
+   where b.id = p_bill;
+
+  if v_tenant is null then raise exception 'no_tenant'; end if;
+  if coalesce(v_balance, 0) <= 0 then raise exception 'nothing_due'; end if;
+
+  if exists (select 1 from notification_preferences
+              where user_id = v_tenant and not rent_reminders) then
+    raise exception 'reminders_off';
+  end if;
+
+  if exists (select 1 from notifications
+              where bill_id = p_bill and type = 'rent_reminder'
+                and created_at > now() - interval '24 hours') then
+    raise exception 'recently_reminded';
+  end if;
+
+  v_body := 'Your landlord sent a reminder: PHP ' || to_char(v_balance, 'FM999,999,990.00')
+         || ' for ' || to_char(v_period, 'FMMonth YYYY')
+         || case when v_due < v_today
+                 then ' was due on ' || to_char(v_due, 'FMMonth FMDD, YYYY') || '.'
+                 else ' is due on '  || to_char(v_due, 'FMMonth FMDD, YYYY') || '.' end;
+
+  insert into notifications (recipient_id, type, title, body, bill_id, unit_id, property_id)
+  values (v_tenant, 'rent_reminder', 'Rent reminder', v_body, p_bill, v_unit, v_prop);
+end $$;
+
+grant execute on function send_rent_reminder(uuid) to authenticated;
+
+
+-- =====================================================================
+-- 030_tenant_resolve_request.sql
+-- A repair request is now marked RESOLVED by the tenant who sent it (after confirming in an
+-- overlay). The landlord only assigns staff; the request moves to Resolved on their side once
+-- the tenant confirms.
+--
+--   tenant_resolve_request(request)
+--     * only the tenant who sent the request can call it
+--     * works on a request that is still new or assigned
+--     * keeps the assigned staff and visit date
+--     * adds "Marked as resolved by the tenant" to the progress timeline
+--     * tells the landlord
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function tenant_resolve_request(p_request uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare v maintenance_requests;
+begin
+  select * into v from maintenance_requests where id = p_request for update;
+  if not found or v.requested_by <> auth.uid() or not is_unit_tenant(v.unit_id) then
+    raise exception 'not_allowed';
+  end if;
+  if v.status = 'resolved' then raise exception 'already_resolved'; end if;
+
+  update maintenance_requests
+     set status = 'resolved', resolved_at = now()
+   where id = p_request;
+
+  insert into maintenance_events (request_id, status, actor_id, note)
+  values (p_request, 'resolved', auth.uid(), 'Marked as resolved by the tenant');
+
+  insert into notifications (recipient_id, type, title, body, maintenance_request_id, unit_id, property_id)
+  select p.owner_id, 'repair_request', 'Repair request resolved', v.title, p_request, v.unit_id, p.id
+    from units u join properties p on p.id = u.property_id
+   where u.id = v.unit_id;
+end $$;
+
+grant execute on function tenant_resolve_request(uuid) to authenticated;
+
+
+-- =====================================================================
+-- 031_landlord_mail.sql
+-- Landlord "Mail". Tenant updates already reach the landlord's inbox:
+--   * a new, reopened or resolved repair request
+--   * a cash payment or receipt that needs review
+--   * a tenant who joined a unit
+-- This adds the one that was missing: a tenant COMMENT on a repair request.
+-- Comments written by the landlord do not notify the landlord.
+-- Safe to run more than once.
+-- =====================================================================
+
+create or replace function notify_landlord_of_comment() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into notifications (recipient_id, type, title, body, maintenance_request_id, unit_id, property_id)
+  select p.owner_id, 'repair_request', 'New comment on a repair request',
+         mr.title || ': ' || left(new.body, 140), mr.id, u.id, p.id
+    from maintenance_requests mr
+    join units u      on u.id = mr.unit_id
+    join properties p on p.id = u.property_id
+   where mr.id = new.request_id
+     and new.author_id = mr.requested_by;   -- only when the tenant wrote it
+  return new;
+end $$;
+
+drop trigger if exists trg_notify_landlord_of_comment on maintenance_comments;
+create trigger trg_notify_landlord_of_comment
+  after insert on maintenance_comments
+  for each row execute function notify_landlord_of_comment();

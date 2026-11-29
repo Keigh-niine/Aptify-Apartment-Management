@@ -1,5 +1,7 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { SiteButton } from "@/components/site-button";
+import { JoinUnitForm } from "@/components/tenant/join-unit-form";
 import { formatPeso } from "@/lib/format";
 import { methodLabel, monthTitle } from "@/lib/ledger";
 import {
@@ -50,7 +52,33 @@ function historyChip(h: Active["history"][number]) {
 }
 
 // ---------- The big rent card ----------
-function RentCard({ bill }: { bill: TenantBill | null }) {
+function RentCard({
+  bill,
+  olderCount,
+  olderTotal,
+}: {
+  bill: TenantBill | null;
+  olderCount: number;
+  olderTotal: number;
+}) {
+  if (!bill && olderCount > 0) {
+    // Nothing is open this month, but bills from earlier months are still unpaid
+    return (
+      <section className="flex flex-col gap-3 rounded-2xl bg-red-100 p-6">
+        <p className="text-[15px] font-semibold text-red-800">
+          You have unpaid bills from earlier months
+        </p>
+        <p className="text-[40px] font-bold leading-tight text-slate-900">{formatPeso(olderTotal)}</p>
+        <p className="text-sm text-red-800">
+          {olderCount} unpaid bill{olderCount === 1 ? "" : "s"}. Nothing new is due this month yet.
+        </p>
+        <div className="flex flex-wrap gap-2.5">
+          <SiteButton href="/tenant/payments">View unpaid bills</SiteButton>
+        </div>
+      </section>
+    );
+  }
+
   if (!bill) {
     return (
       <section className="flex flex-col gap-3 rounded-2xl bg-green-100 p-6">
@@ -142,26 +170,28 @@ function Card({
   children: React.ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-6">
-      <div className="flex items-center justify-between gap-3">
+    <section className="flex h-[24rem] flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-6">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <h2 className="text-lg font-bold text-slate-900">{title}</h2>
         {action}
       </div>
-      {children}
+      {/* The card keeps its size; the list inside scrolls */}
+      <div className="-mr-2 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-2">{children}</div>
     </section>
   );
 }
 
 export default async function TenantHomePage() {
+  await connection();
   const { overview, overviewError } = await getTenantContext();
 
   if (overviewError || !overview) {
+    if (overviewError) console.error("tenant_overview failed:", overviewError);
     return (
       <div className="flex flex-col gap-2">
         <h1 className="text-[30px] font-bold text-slate-900">My Home</h1>
         <p className="rounded-xl bg-red-100 p-4 text-sm font-medium text-red-800">
-          Couldn&apos;t load your home screen. Make sure 011_tenant_overview.sql was run in Supabase.
-          {overviewError ? ` (${overviewError})` : ""}
+          Couldn&apos;t load your home screen. Please refresh and try again.
         </p>
       </div>
     );
@@ -174,15 +204,20 @@ export default async function TenantHomePage() {
         <div className="flex flex-col gap-1 rounded-2xl border border-slate-200 bg-white p-6">
           <p className="text-lg font-bold text-slate-900">You&apos;re not linked to a unit yet</p>
           <p className="text-sm text-slate-500">
-            Ask your landlord for an invite code. Once you join a unit, your rent, repairs and
+            Enter the invite code from your landlord. Once you join a unit, your rent, repairs and
             announcements show up here.
           </p>
+          <div className="mt-3">
+            <JoinUnitForm />
+          </div>
         </div>
       </div>
     );
   }
 
   const o = overview;
+  const olderCount = Number(o.unpaid_count ?? 0); // unpaid bills from months that have ended
+  const olderTotal = Number(o.unpaid_total ?? 0);
 
   return (
     <div className="flex flex-col gap-6">
@@ -194,7 +229,23 @@ export default async function TenantHomePage() {
       </div>
 
       <div className="grid items-start gap-5 lg:grid-cols-2">
-        <RentCard bill={o.current_bill} />
+        <div className="flex flex-col gap-3">
+          <RentCard bill={o.current_bill} olderCount={olderCount} olderTotal={olderTotal} />
+          {o.current_bill && olderCount > 0 && (
+            <Link
+              href="/tenant/payments"
+              className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-white px-5 py-3.5 text-sm hover:bg-red-50"
+            >
+              <span className="text-slate-900">
+                <span className="font-semibold text-red-800">
+                  {olderCount} unpaid bill{olderCount === 1 ? "" : "s"} from earlier months
+                </span>{" "}
+                · {formatPeso(olderTotal)} still owed
+              </span>
+              <span className="shrink-0 font-semibold text-sky-700">View</span>
+            </Link>
+          )}
+        </div>
 
         <Card title="Payment history">
           {o.history.length === 0 && <p className="py-2 text-sm text-slate-500">No payments yet.</p>}
@@ -248,7 +299,7 @@ export default async function TenantHomePage() {
           title="Announcements"
           action={
             <Link
-              href="/tenant/announcements"
+              href="/tenant/mail"
               className="text-sm font-semibold text-sky-700 hover:underline"
             >
               View all
