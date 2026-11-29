@@ -190,7 +190,7 @@ export function PaymentCard({
   }
 
   return (
-    <SettingsCard title="Payment details">
+    <SettingsCard title="GCash and Maya">
       <p className="-mt-2.5 text-[13px] text-slate-500">
         Tenants see these details when they pay by GCash or Maya. They send the money, enter the
         reference number, and you confirm it in the rent ledger.

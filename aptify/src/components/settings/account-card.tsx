@@ -59,7 +59,7 @@ export function AccountCard({ role }: { role: "landlord" | "tenant" }) {
   }
 
   return (
-    <SettingsCard title="Account" gap="gap-3">
+    <SettingsCard title="Delete account" gap="gap-3">
       <p className="-mt-1.5 text-[13px] text-slate-500">
         Permanently delete your account and everything tied to it.
       </p>

@@ -64,7 +64,7 @@ export function ProfileCard({
   }
 
   return (
-    <SettingsCard title="Profile">
+    <SettingsCard title="Personal information">
       <form onSubmit={onSubmit} noValidate className="flex flex-col gap-[14px]">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field
