@@ -1,8 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { inputClass } from "@/components/landlord/units/ui";
+import { ReceiptReviewCheck } from "@/components/landlord/ledger/receipt-review-check";
+import type { ReadingState } from "@/components/tenant/payments/receipt-check";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { formatDate, formatPeso } from "@/lib/format";
@@ -13,6 +15,8 @@ import {
   todayLocal,
   type BillLedgerRow,
 } from "@/lib/ledger";
+import { extractReceipt, normalizeReference, type Provider } from "@/lib/receipt-extract";
+import { readReceiptText } from "@/lib/receipt-ocr";
 import { shortLabel } from "@/lib/signup";
 import { createClient } from "@/lib/supabase/client";
 import { Modal } from "./modal";
@@ -51,9 +55,70 @@ export function ReviewPaymentDialog({
   const [reason, setReason] = useState<Reason>("not_received");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState<ReadingState>({ status: "idle" });
+  const [duplicate, setDuplicate] = useState(false);
+  const [useReceiptAmount, setUseReceiptAmount] = useState(true);
+
+  // Read the receipt image in the browser, the same way the tenant's form does.
+  useEffect(() => {
+    if (isCash || !pay.receipt_url) return;
+    let cancelled = false;
+    setReading({ status: "reading", progress: 0 });
+    (async () => {
+      try {
+        const res = await fetch(pay.receipt_url!);
+        if (!res.ok) throw new Error("image");
+        const blob = await res.blob();
+        const file = new File([blob], "receipt", { type: blob.type || "image/png" });
+        const text = await readReceiptText(file, (progress) => {
+          if (!cancelled) setReading({ status: "reading", progress });
+        });
+        if (cancelled) return;
+        setReading({ status: "done", reading: extractReceipt(text), scannedOn: todayLocal() });
+      } catch {
+        if (!cancelled) setReading({ status: "error" });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCash, pay.receipt_url]);
+
+  // Is the same reference number already on another payment?
+  const readReference = reading.status === "done" ? reading.reading.reference : null;
+  useEffect(() => {
+    if (isCash) return;
+    const refs = [pay.reference_no, readReference]
+      .filter((r): r is string => !!r && !!r.trim())
+      .flatMap((r) => [r.trim(), normalizeReference(r)]);
+    if (refs.length === 0) return;
+    let cancelled = false;
+    createClient()
+      .from("payments")
+      .select("id")
+      .in("reference_no", Array.from(new Set(refs)))
+      .neq("id", pay.payment_id)
+      .neq("status", "rejected")
+      .limit(1)
+      .then(({ data }) => {
+        if (!cancelled) setDuplicate(!!data && data.length > 0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isCash, pay.payment_id, pay.reference_no, readReference]);
 
   const who = `${row.tenant_name} · Unit ${shortLabel(row.unit_label)}`;
-  const differs = Math.abs(Number(pay.amount) - Number(row.balance)) > 0.005;
+
+  // What the tenant typed vs what the receipt image actually shows
+  const entered = Number(pay.amount);
+  const readAmount = reading.status === "done" ? reading.reading.amount : null;
+  const receiptIsLess = !isCash && readAmount !== null && readAmount < entered - 0.005;
+  const adjust = receiptIsLess && useReceiptAmount;
+  const effective = adjust ? (readAmount as number) : entered;
+  const leftover = Number(row.balance) - effective;
+  const differs = Math.abs(effective - Number(row.balance)) > 0.005;
+  const scanning = reading.status === "reading";
 
   async function run(rpc: string, args: Record<string, unknown>, okMessage: string) {
     setBusy(true);
@@ -163,7 +228,8 @@ export function ReviewPaymentDialog({
           label="Bill"
           value={`${monthTitle(row.billing_period)}${row.bill_type === "move_in" ? " (move-in)" : ""}`}
         />
-        <Info label="Amount sent" value={formatPeso(Number(pay.amount))} />
+        <Info label={adjust ? "Amount on receipt" : "Amount sent"} value={formatPeso(effective)} />
+        {adjust && <Info label="Tenant entered" value={formatPeso(entered)} />}
         <Info label="Bill balance" value={formatPeso(Number(row.balance))} />
         <Info label="Method" value={methodLabel[pay.method] ?? pay.method} />
         {!isCash && <Info label="Reference number" value={pay.reference_no || "Not provided"} />}
@@ -174,7 +240,28 @@ export function ReviewPaymentDialog({
         {pay.note && <Info label="Note from tenant" value={pay.note} />}
       </div>
 
-      {differs && (
+      {receiptIsLess && (
+        <div className="flex flex-col gap-1.5 rounded-[10px] bg-amber-100 px-3 py-2 text-xs font-medium text-amber-800">
+          <p>
+            The receipt shows {formatPeso(readAmount as number)}, but the tenant entered{" "}
+            {formatPeso(entered)}.{" "}
+            {adjust
+              ? `Confirming will record ${formatPeso(effective)} only, and the bill will be marked partial with ${formatPeso(leftover)} still unpaid.`
+              : `Confirming will record the full ${formatPeso(entered)} the tenant entered.`}
+          </p>
+          <button
+            type="button"
+            onClick={() => setUseReceiptAmount((v) => !v)}
+            className="w-fit cursor-pointer font-semibold underline"
+          >
+            {adjust
+              ? `Record ${formatPeso(entered)} instead`
+              : `Record ${formatPeso(readAmount as number)} from the receipt`}
+          </button>
+        </div>
+      )}
+
+      {!receiptIsLess && differs && (
         <p className="rounded-[10px] bg-amber-100 px-3 py-2 text-xs font-medium text-amber-800">
           The amount sent is different from the bill balance of {formatPeso(Number(row.balance))}.
         </p>
@@ -208,6 +295,19 @@ export function ReviewPaymentDialog({
         )}
       </div>
 
+      {!isCash && pay.receipt_url && (
+        <ReceiptReviewCheck
+          state={reading}
+          duplicateReference={duplicate}
+          payment={{
+            amount: entered,
+            method: pay.method as Provider,
+            typedReference: pay.reference_no,
+            sentOn: new Date(pay.created_at).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }),
+          }}
+        />
+      )}
+
       <label className="flex flex-col gap-1.5">
         <span className="text-[13px] font-medium text-slate-900">Date received</span>
         <input
@@ -237,16 +337,28 @@ export function ReviewPaymentDialog({
         </button>
         <Button
           type="button"
-          disabled={busy || !receivedOn}
+          disabled={busy || scanning || !receivedOn}
           onClick={() =>
             run(
               "confirm_payment",
-              { p_payment: pay.payment_id, p_received_on: receivedOn },
-              "Payment confirmed. A receipt was created."
+              {
+                p_payment: pay.payment_id,
+                p_received_on: receivedOn,
+                p_amount: adjust ? readAmount : null,
+              },
+              adjust
+                ? `Confirmed ${formatPeso(effective)} as a partial payment. A receipt was created.`
+                : "Payment confirmed. A receipt was created."
             )
           }
         >
-          {busy ? "Confirming…" : "Confirm received"}
+          {busy
+            ? "Confirming…"
+            : scanning
+              ? "Reading receipt…"
+              : adjust
+                ? `Confirm ${formatPeso(effective)} (partial)`
+                : "Confirm received"}
         </Button>
       </div>
     </Modal>

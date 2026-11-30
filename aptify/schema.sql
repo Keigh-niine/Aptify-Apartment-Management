@@ -3896,3 +3896,54 @@ drop trigger if exists trg_notify_landlord_of_comment on maintenance_comments;
 create trigger trg_notify_landlord_of_comment
   after insert on maintenance_comments
   for each row execute function notify_landlord_of_comment();
+
+
+
+  -- =====================================================================
+-- 032_confirm_receipt_amount.sql
+-- When the receipt image shows LESS than the amount the tenant typed, the landlord
+-- can confirm only what the receipt shows. The payment is saved with the real
+-- amount, the original amount the tenant claimed is kept in claimed_amount, and
+-- because the bill still has a balance the official receipt is marked "partial".
+-- The amount can only be lowered, never raised.
+-- Safe to run more than once.
+-- =====================================================================
+
+alter table payments add column if not exists claimed_amount numeric(12,2);
+
+drop function if exists confirm_payment(uuid, date);
+create or replace function confirm_payment(
+  p_payment uuid,
+  p_received_on date default current_date,
+  p_amount numeric default null
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare v payments; v_amount numeric;
+begin
+  select * into v from payments where id = p_payment for update;
+  if not found or not manages_bill(v.bill_id) then raise exception 'not_allowed'; end if;
+  if v.status <> 'pending' then raise exception 'payment_not_pending'; end if;
+
+  v_amount := v.amount;
+  if p_amount is not null then
+    if p_amount <= 0 or p_amount > v.amount then raise exception 'invalid_amount'; end if;
+    v_amount := round(p_amount, 2);
+  end if;
+
+  update payments
+     set status = 'confirmed', received_on = p_received_on,
+         confirmed_by = auth.uid(), confirmed_at = now(),
+         amount = v_amount,
+         claimed_amount = case when v_amount < v.amount then v.amount else claimed_amount end
+   where id = p_payment;
+  perform _issue_receipt(p_payment);
+
+  insert into notifications (recipient_id, type, title, body, payment_id, bill_id)
+  values (v.payer_id, 'payment_received', 'Payment confirmed',
+          case when v_amount < v.amount
+               then 'Your landlord confirmed PHP ' || v_amount || ', the amount shown on your receipt (you entered PHP '
+                    || v.amount || '). The rest of the bill is still unpaid.'
+               else 'Your landlord confirmed your payment of PHP ' || v_amount || '.' end,
+          p_payment, v.bill_id);
+end $$;
+grant execute on function confirm_payment(uuid, date, numeric) to authenticated;
