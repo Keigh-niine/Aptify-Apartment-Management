@@ -4,7 +4,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import {
-  Building2,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -16,23 +15,22 @@ import { createClient } from "@/lib/supabase/client";
 import { MobileNav } from "@/components/mobile-nav";
 
 const nav = [
-  { href: "/landlord", label: "Overview", icon: LayoutDashboard, exact: true },
-  { href: "/landlord/rent-ledger", label: "Rent ledger", icon: Receipt },
-  { href: "/landlord/maintenance", label: "Maintenance", icon: Wrench },
-  { href: "/landlord/mail", label: "Mail", icon: Mail },
-  { href: "/landlord/units", label: "Units and invites", icon: Building2 },
-  { href: "/landlord/settings", label: "Settings", icon: SettingsIcon },
+  { href: "/tenant", label: "Home", icon: LayoutDashboard, exact: true },
+  { href: "/tenant/payments", label: "Payments", icon: Receipt },
+  { href: "/tenant/maintenance", label: "Maintenance", icon: Wrench },
+  { href: "/tenant/mail", label: "Mail", icon: Mail },
+  { href: "/tenant/settings", label: "Settings", icon: SettingsIcon },
 ];
 
 export function Sidebar({
   initials,
   firstName,
-  propertyName,
+  unitLabel,
   unreadCount = 0,
 }: {
   initials: string;
   firstName: string;
-  propertyName: string;
+  unitLabel: string;
   unreadCount?: number;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -58,11 +56,11 @@ export function Sidebar({
     <>
     <MobileNav
       items={nav}
-      mailHref="/landlord/mail"
+      mailHref="/tenant/mail"
       unreadCount={unreadCount}
       initials={initials}
       firstName={firstName}
-      subtitle={propertyName}
+      subtitle={unitLabel}
       onLogOut={logOut}
     />
     <aside
@@ -102,7 +100,7 @@ export function Sidebar({
             >
               <span className="relative shrink-0">
                 <Icon className="size-5" aria-hidden />
-                {href === "/landlord/mail" && unreadCount > 0 && (
+                {href === "/tenant/mail" && unreadCount > 0 && (
                   <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-none text-white">
                     {unreadCount > 9 ? "9+" : unreadCount}
                     <span className="sr-only"> unread</span>
@@ -133,7 +131,7 @@ export function Sidebar({
         </span>
         <div className={`flex min-w-0 flex-col ${label}`}>
           <p className="max-w-[140px] truncate text-sm font-semibold text-slate-900">{firstName}</p>
-          <p className="max-w-[140px] truncate text-xs text-slate-500">{propertyName}</p>
+          <p className="max-w-[140px] truncate text-xs text-slate-500">{unitLabel}</p>
         </div>
       </div>
     </aside>
