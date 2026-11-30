@@ -48,7 +48,7 @@ export function TicketDialog({
         aria-labelledby={labelledBy}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="relative flex max-h-[90vh] w-full max-w-[560px] flex-col overflow-y-auto rounded-2xl bg-white shadow-xl outline-none"
+        className="relative flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-y-auto rounded-2xl bg-white shadow-xl outline-none"
       >
         {children}
       </div>

@@ -52,7 +52,7 @@ export function DangerDialog({
           e.preventDefault();
           if (ready && !busy) onConfirm();
         }}
-        className="flex max-h-[90vh] w-full max-w-[480px] flex-col gap-3 overflow-y-auto rounded-2xl bg-white p-7 shadow-xl"
+        className="flex max-h-[90dvh] w-full max-w-[480px] flex-col gap-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl sm:p-7"
       >
         <h2 id="danger-title" className="text-xl font-bold text-slate-900">
           {title}

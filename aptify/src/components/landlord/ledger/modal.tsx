@@ -31,7 +31,7 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92vh] w-full max-w-[520px] flex-col gap-4 overflow-y-auto rounded-2xl bg-white p-7 shadow-xl"
+        className="flex max-h-[92dvh] w-full max-w-[520px] flex-col gap-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl sm:p-7"
       >
         {children}
       </div>

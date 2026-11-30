@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import {
+  Building2,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -12,24 +13,26 @@ import {
   Wrench,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { MobileNav } from "@/components/mobile-nav";
 
 const nav = [
-  { href: "/tenant", label: "Home", icon: LayoutDashboard, exact: true },
-  { href: "/tenant/payments", label: "Payments", icon: Receipt },
-  { href: "/tenant/maintenance", label: "Maintenance", icon: Wrench },
-  { href: "/tenant/mail", label: "Mail", icon: Mail },
-  { href: "/tenant/settings", label: "Settings", icon: SettingsIcon },
+  { href: "/landlord", label: "Overview", icon: LayoutDashboard, exact: true },
+  { href: "/landlord/rent-ledger", label: "Rent ledger", icon: Receipt },
+  { href: "/landlord/maintenance", label: "Maintenance", icon: Wrench },
+  { href: "/landlord/mail", label: "Mail", icon: Mail },
+  { href: "/landlord/units", label: "Units and invites", icon: Building2 },
+  { href: "/landlord/settings", label: "Settings", icon: SettingsIcon },
 ];
 
 export function Sidebar({
   initials,
   firstName,
-  unitLabel,
+  propertyName,
   unreadCount = 0,
 }: {
   initials: string;
   firstName: string;
-  unitLabel: string;
+  propertyName: string;
   unreadCount?: number;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -38,7 +41,7 @@ export function Sidebar({
 
   // Labels fade out right away when collapsing, and fade in a beat after the
   // width has started growing when expanding. On phones the sidebar stays narrow.
-  const label = `whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none max-md:opacity-0 ${
+  const label = `whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none ${
     collapsed ? "opacity-0" : "opacity-100 delay-100"
   }`;
 
@@ -52,9 +55,19 @@ export function Sidebar({
   }
 
   return (
+    <>
+    <MobileNav
+      items={nav}
+      mailHref="/landlord/mail"
+      unreadCount={unreadCount}
+      initials={initials}
+      firstName={firstName}
+      subtitle={propertyName}
+      onLogOut={logOut}
+    />
     <aside
-      className={`sticky top-0 flex h-screen shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white px-5 py-6 transition-[width] duration-300 ease-in-out motion-reduce:transition-none ${
-        collapsed ? "w-[77px]" : "w-[241px] max-md:w-[77px]"
+      className={`sticky top-0 flex h-screen max-md:hidden shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white px-5 py-6 transition-[width] duration-300 ease-in-out motion-reduce:transition-none ${
+        collapsed ? "w-[77px]" : "w-[241px]"
       }`}
     >
       {/* Clicking the logo collapses or expands the sidebar */}
@@ -89,7 +102,7 @@ export function Sidebar({
             >
               <span className="relative shrink-0">
                 <Icon className="size-5" aria-hidden />
-                {href === "/tenant/mail" && unreadCount > 0 && (
+                {href === "/landlord/mail" && unreadCount > 0 && (
                   <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-none text-white">
                     {unreadCount > 9 ? "9+" : unreadCount}
                     <span className="sr-only"> unread</span>
@@ -120,9 +133,10 @@ export function Sidebar({
         </span>
         <div className={`flex min-w-0 flex-col ${label}`}>
           <p className="max-w-[140px] truncate text-sm font-semibold text-slate-900">{firstName}</p>
-          <p className="max-w-[140px] truncate text-xs text-slate-500">{unitLabel}</p>
+          <p className="max-w-[140px] truncate text-xs text-slate-500">{propertyName}</p>
         </div>
       </div>
     </aside>
+    </>
   );
 }

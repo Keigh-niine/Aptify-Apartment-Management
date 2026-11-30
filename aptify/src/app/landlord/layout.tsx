@@ -22,14 +22,14 @@ export default async function LandlordLayout({ children }: { children: React.Rea
 
   return (
     <ToastProvider>
-      <div className="flex min-h-screen bg-slate-100">
+      <div className="flex min-h-screen flex-col bg-slate-100 md:flex-row">
         <Sidebar
           initials={initials}
           firstName={profile?.first_name ?? "Landlord"}
           propertyName={property.name}
           unreadCount={unreadCount ?? 0}
         />
-        <main className="min-w-0 flex-1 p-6 lg:p-10">{children}</main>
+        <main className="min-w-0 flex-1 p-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:p-6 md:pb-6 lg:p-10">{children}</main>
       </div>
     </ToastProvider>
   );
