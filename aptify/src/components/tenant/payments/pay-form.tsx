@@ -5,10 +5,13 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { inputClass, Labeled, MoneyInput } from "@/components/landlord/units/ui";
 import { useToast } from "@/components/toast";
+import { ReceiptCheck, type ReadingState } from "@/components/tenant/payments/receipt-check";
 import { Button } from "@/components/ui/button";
 import { formatPeso } from "@/lib/format";
 import { monthTitle } from "@/lib/ledger";
 import { formatPhone } from "@/lib/payments";
+import { extractReceipt } from "@/lib/receipt-extract";
+import { readReceiptText } from "@/lib/receipt-ocr";
 import { createClient } from "@/lib/supabase/client";
 import {
   providerLabel,
@@ -73,11 +76,31 @@ export function PayForm({
   const [planned, setPlanned] = useState(defaultPlanned);
   const [errors, setErrors] = useState<{ amount?: string; receipt?: string; planned?: string }>({});
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState<ReadingState>({ status: "idle" });
+  const scanId = useRef(0);
 
   const account = accounts.find((a) => a.method === provider);
   const customNum = parseMoney(custom);
   const amount = amountMode === "full" ? balance : (customNum ?? 0);
   const month = monthTitle(bill.billing_period);
+
+  // Reads the receipt in the browser and fills in what it can. Never blocks sending.
+  async function scanReceipt(f: File) {
+    const id = ++scanId.current;
+    setReading({ status: "reading", progress: 0 });
+    try {
+      const text = await readReceiptText(f, (progress) => {
+        if (scanId.current === id) setReading({ status: "reading", progress });
+      });
+      if (scanId.current !== id) return; // a newer receipt was picked, or this one was removed
+      const result = extractReceipt(text);
+      setReading({ status: "done", reading: result, scannedOn: new Date().toISOString().slice(0, 10) });
+      const found = result.reference;
+      if (found) setReference((prev) => prev || found);
+    } catch {
+      if (scanId.current === id) setReading({ status: "error" });
+    }
+  }
 
   function pickFile(f: File | undefined) {
     if (!f) return;
@@ -93,12 +116,15 @@ export function PayForm({
     setErrors((e) => ({ ...e, receipt: undefined }));
     setFile(f);
     setPreview(URL.createObjectURL(f));
+    void scanReceipt(f);
   }
 
   function removeFile() {
     if (preview) URL.revokeObjectURL(preview);
     setFile(null);
     setPreview(null);
+    scanId.current++;
+    setReading({ status: "idle" });
   }
 
   async function copyNumber() {
@@ -349,6 +375,7 @@ export function PayForm({
                       </button>
                     )}
                     {errors.receipt && <p className="text-xs text-red-600">{errors.receipt}</p>}
+                    {file && <ReceiptCheck state={reading} expectedAmount={amount} provider={provider} />}
                   </div>
 
                   <div className="grid gap-3 sm:grid-cols-2">

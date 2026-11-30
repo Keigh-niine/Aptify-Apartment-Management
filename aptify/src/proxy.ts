@@ -31,12 +31,14 @@ export async function proxy(request: NextRequest) {
     }
   );
 
-  // getUser() validates the token with Supabase and refreshes it if needed.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // getClaims() checks the token's signature locally when the project uses asymmetric
+  // JWT signing keys (no round trip to Supabase), and refreshes the session if it expired.
+  // With older symmetric keys it falls back to asking Supabase, so it is safe either way.
+  // Pages and server actions still call getUser() for fully verified checks.
+  const { data } = await supabase.auth.getClaims();
+  const isSignedIn = !!data?.claims;
 
-  if (!user && isProtected(request.nextUrl.pathname)) {
+  if (!isSignedIn && isProtected(request.nextUrl.pathname)) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";
