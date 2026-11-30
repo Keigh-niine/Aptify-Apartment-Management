@@ -100,7 +100,7 @@ export function ReviewPaymentDialog({
       .neq("id", pay.payment_id)
       .neq("status", "rejected")
       .limit(1)
-      .then(({ data }) => {
+      .then(({ data }: { data: { id: string }[] | null }) => {
         if (!cancelled) setDuplicate(!!data && data.length > 0);
       });
     return () => {
