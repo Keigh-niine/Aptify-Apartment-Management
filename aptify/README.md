@@ -47,7 +47,7 @@ cp .env.example .env.local
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Supabase > Project Settings > API |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Same page. Safe to expose to the browser. |
 | `GEMINI_API_KEY` | No | Server-only. Never prefix with `NEXT_PUBLIC_`. Without it, AI description and translation features are unavailable. |
-| `GEMINI_MODEL` | No | Defaults to `gemini-2.5-flash`. |
+| `GEMINI_MODEL` | No | Defaults to `gemini-3.1-flash-lite`. |
 
 Restart the dev server after changing environment variables.
 
