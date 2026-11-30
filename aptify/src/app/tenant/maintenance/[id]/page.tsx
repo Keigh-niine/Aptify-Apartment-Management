@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { TranslateText } from "@/components/translate-text";
 import { LocalTime } from "@/components/tenant/maintenance/local-time";
 import { CommentForm, ReopenButton, ResolveButton } from "@/components/tenant/maintenance/request-actions";
 import { getTenantContext } from "@/lib/tenant";
@@ -111,6 +112,7 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
             <p className="whitespace-pre-line text-sm leading-[22px] text-slate-700">
               {req.description}
             </p>
+            <TranslateText text={`${req.title}\n\n${req.description}`} />
             {req.preferred_time && (
               <p className="text-xs text-slate-500">Preferred time: {req.preferred_time}</p>
             )}
@@ -189,6 +191,7 @@ export default async function RequestDetailPage({ params }: { params: Promise<{ 
                 </span>
               </p>
               <p className="whitespace-pre-line text-[13px] text-slate-600">{c.body}</p>
+              <TranslateText text={c.body} />
             </div>
           ))}
 

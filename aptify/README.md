@@ -46,8 +46,9 @@ cp .env.example .env.local
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Supabase > Project Settings > API |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Same page. Safe to expose to the browser. |
-| `GEMINI_API_KEY` | No | Server-only. Never prefix with `NEXT_PUBLIC_`. Without it, the AI description button returns a 503. |
-| `GEMINI_MODEL` | No | Defaults to `gemini-2.5-flash`. |
+| `GEMINI_API_KEY` | No | Server-only. Never prefix with `NEXT_PUBLIC_`. Without it, AI description, translation, and speech-to-text features are unavailable. |
+| `GEMINI_MODEL` | No | Defaults to `gemini-3.1-flash-lite`. |
+| `GEMINI_TRANSCRIPTION_MODEL` | No | Speech-to-text model. Defaults to `gemini-3.5-transcribe`. |
 
 Restart the dev server after changing environment variables.
 
@@ -97,6 +98,28 @@ The route (`/api/tenant/maintenance/description`) requires a signed-in tenant wi
 lease and limits each user to 10 requests per 10 minutes. The limiter is in memory, so on
 serverless hosting each instance counts separately. For a strict cap, move it to the database
 or a shared store such as Upstash Redis.
+
+## Speech-to-text
+
+Tenants and landlords can dictate maintenance request titles and descriptions, maintenance
+comments, and announcement titles and messages. Audio is recorded for up to 45 seconds, converted
+to WAV in the browser, and sent to the server for transcription with the configured Gemini model.
+The signed-in user must have an active lease or own a property. Audio is sent to Google Gemini
+only after the user selects **Dictate**; the transcript is added to the field and can be edited
+before saving. This feature requires `GEMINI_API_KEY`. Set the server-only
+`GEMINI_TRANSCRIPTION_MODEL` environment variable to select a different transcription model;
+it defaults to `gemini-3.5-transcribe`.
+
+The `/api/speech-to-text` route accepts recordings up to 4 MB and limits each user to 10
+transcriptions per 10 minutes (per server instance).
+
+## Translating mail and maintenance text
+
+Signed-in landlords and tenants can translate opened mail, maintenance request titles and
+descriptions, and comments into a supported language. Translation is on demand and does not
+change the saved message. The selected text is sent to Google Gemini, so the interface explains
+this before a translation is requested. The `/api/translate` route limits input to 5,000
+characters and allows 20 requests per user per 10 minutes (per server instance).
 
 ## Deployment
 

@@ -3,6 +3,7 @@
 import { X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { TicketDialog } from "@/components/landlord/maintenance/ticket-dialog";
+import { TranslateText } from "@/components/translate-text";
 import { createClient } from "@/lib/supabase/client";
 import { cap, statusChip, type Status } from "@/lib/tenant-maintenance";
 import { LocalTime } from "./local-time";
@@ -124,6 +125,7 @@ export function RequestDialog({
         </p>
 
         <p className="whitespace-pre-line text-sm leading-[22px] text-slate-700">{row.description}</p>
+        <TranslateText text={`${row.title}\n\n${row.description}`} />
 
         {failed ? (
           <p className="rounded-xl bg-red-100 p-3 text-sm font-medium text-red-800">
@@ -202,6 +204,7 @@ export function RequestDialog({
                     </span>
                   </p>
                   <p className="whitespace-pre-line text-[13px] text-slate-600">{c.body}</p>
+                  <TranslateText text={c.body} />
                 </div>
               ))}
               <CommentForm requestId={row.id} userId={userId} onDone={load} />

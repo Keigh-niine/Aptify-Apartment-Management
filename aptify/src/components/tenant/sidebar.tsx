@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { MobileNav } from "@/components/mobile-nav";
 
 const nav = [
   { href: "/tenant", label: "Home", icon: LayoutDashboard, exact: true },
@@ -38,7 +39,7 @@ export function Sidebar({
 
   // Labels fade out right away when collapsing, and fade in a beat after the
   // width has started growing when expanding. On phones the sidebar stays narrow.
-  const label = `whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none max-md:opacity-0 ${
+  const label = `whitespace-nowrap transition-opacity duration-200 motion-reduce:transition-none ${
     collapsed ? "opacity-0" : "opacity-100 delay-100"
   }`;
 
@@ -52,9 +53,19 @@ export function Sidebar({
   }
 
   return (
+    <>
+    <MobileNav
+      items={nav}
+      mailHref="/tenant/mail"
+      unreadCount={unreadCount}
+      initials={initials}
+      firstName={firstName}
+      subtitle={unitLabel}
+      onLogOut={logOut}
+    />
     <aside
-      className={`sticky top-0 flex h-screen shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white px-5 py-6 transition-[width] duration-300 ease-in-out motion-reduce:transition-none ${
-        collapsed ? "w-[77px]" : "w-[241px] max-md:w-[77px]"
+      className={`sticky top-0 flex h-screen max-md:hidden shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white px-5 py-6 transition-[width] duration-300 ease-in-out motion-reduce:transition-none ${
+        collapsed ? "w-[77px]" : "w-[241px]"
       }`}
     >
       {/* Clicking the logo collapses or expands the sidebar */}
@@ -124,5 +135,6 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+    </>
   );
 }

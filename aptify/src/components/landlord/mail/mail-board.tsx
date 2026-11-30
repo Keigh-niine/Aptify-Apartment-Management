@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { TicketDialog } from "@/components/landlord/maintenance/ticket-dialog";
+import { TranslateText } from "@/components/translate-text";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import type { AnnouncementRow, UnitOption } from "@/lib/announcements";
@@ -279,6 +280,9 @@ function InboxMessage({ item, onClose }: { item: LandlordMailItem; onClose: () =
       </div>
 
       {item.body && <p className="whitespace-pre-line text-sm leading-[22px] text-slate-700">{item.body}</p>}
+      {(item.subject || item.body) && (
+        <TranslateText text={[item.subject, item.body].filter(Boolean).join("\n\n")} />
+      )}
 
       {item.action && (
         <Link
@@ -357,6 +361,7 @@ function AnnouncementMessage({
       </div>
 
       <p className="whitespace-pre-line text-sm leading-[22px] text-slate-700">{announcement.body}</p>
+      <TranslateText text={`${announcement.title}\n\n${announcement.body}`} />
 
       {/* Stays at the bottom of the overlay while the content scrolls */}
       <div className="sticky bottom-0 -mx-6 -mb-6 flex flex-col gap-3 border-t border-slate-100 bg-white px-6 py-4">

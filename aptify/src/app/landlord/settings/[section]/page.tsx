@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { ProfileSection, SecuritySection } from "@/components/settings/account-sections";
+import { ProfileSection, SecuritySection, TranslationLanguageSection } from "@/components/settings/account-sections";
 import { PaymentMethodCard } from "@/components/settings/payment-method-card";
 import { PropertyCard } from "@/components/settings/property-card";
 import { SettingsSubpage } from "@/components/settings/settings-subpage";
@@ -27,6 +27,10 @@ export default async function LandlordSettingsSection({ params }: { params: Prom
 
   if (section === "security") {
     content = <SecuritySection role="landlord" email={email} />;
+  }
+
+  if (section === "translation-language") {
+    content = <TranslationLanguageSection supabase={supabase} userId={user.id} />;
   }
 
   if (section === "property") {

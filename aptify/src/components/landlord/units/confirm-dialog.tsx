@@ -36,7 +36,7 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-labelledby="dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="flex w-full max-w-[440px] flex-col gap-3 rounded-2xl bg-white p-7 shadow-xl"
+        className="flex w-full max-w-[440px] flex-col gap-3 rounded-2xl bg-white p-5 shadow-xl sm:p-7"
       >
         <h2 id="dialog-title" className="text-xl font-bold text-slate-900">
           {title}

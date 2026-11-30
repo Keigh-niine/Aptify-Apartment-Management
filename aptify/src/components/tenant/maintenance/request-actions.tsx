@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { inputClass } from "@/components/landlord/units/ui";
+import { SpeechInput } from "@/components/speech-input";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
@@ -43,17 +44,23 @@ export function CommentForm({
 
   return (
     <form onSubmit={send} className="flex flex-col gap-2">
-      <label className="flex flex-col gap-1.5">
-        <span className="text-[13px] font-medium text-slate-900">Add a comment</span>
-        <textarea
-          rows={3}
-          value={text}
-          maxLength={1000}
-          placeholder="Write a message to your landlord"
-          onChange={(e) => setText(e.target.value)}
-          className={`${inputClass()} resize-none`}
-        />
-      </label>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="tenant-maintenance-comment" className="text-[13px] font-medium text-slate-900">
+          Add a comment
+        </label>
+        <SpeechInput value={text} onChange={setText} maxLength={1000} disabled={busy} multiline>
+          <textarea
+            id="tenant-maintenance-comment"
+            rows={3}
+            value={text}
+            maxLength={1000}
+            placeholder="Write a message to your landlord"
+            onChange={(e) => setText(e.target.value)}
+            className={`${inputClass()} resize-none`}
+            style={{ paddingBottom: "3.5rem" }}
+          />
+        </SpeechInput>
+      </div>
       <div>
         <Button type="submit" disabled={busy || !text.trim()}>
           {busy ? "Sending…" : "Send"}

@@ -214,7 +214,7 @@ export function EditLeaseDialog({ leaseId, onClose }: { leaseId: string; onClose
         aria-modal="true"
         aria-labelledby="edit-lease-title"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[90vh] w-full max-w-[680px] flex-col rounded-2xl bg-white shadow-xl"
+        className="flex max-h-[90dvh] w-full max-w-[680px] flex-col rounded-2xl bg-white shadow-xl"
       >
         <div className="flex flex-col gap-1 border-b border-slate-200 px-7 py-5">
           <h2 id="edit-lease-title" className="text-xl font-bold text-slate-900">

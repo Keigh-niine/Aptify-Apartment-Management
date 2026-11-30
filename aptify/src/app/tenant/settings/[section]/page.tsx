@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { ProfileSection, SecuritySection } from "@/components/settings/account-sections";
+import { ProfileSection, SecuritySection, TranslationLanguageSection } from "@/components/settings/account-sections";
 import { PropertyInfo } from "@/components/settings/property-info";
 import { SettingsCard } from "@/components/settings/settings-card";
 import { SettingsSubpage } from "@/components/settings/settings-subpage";
@@ -26,6 +26,8 @@ export default async function TenantSettingsSection({ params }: { params: Promis
     <SettingsSubpage role="tenant" slug={section}>
       {section === "profile" ? (
         <ProfileSection supabase={supabase} userId={user.id} email={email} />
+      ) : section === "translation-language" ? (
+        <TranslationLanguageSection supabase={supabase} userId={user.id} />
       ) : section === "property-info" ? (
         propertyInfo ? (
           <PropertyInfo info={propertyInfo} />
