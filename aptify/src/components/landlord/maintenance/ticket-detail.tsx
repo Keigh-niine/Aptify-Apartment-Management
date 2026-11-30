@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { inputClass } from "@/components/landlord/units/ui";
+import { TranslateText } from "@/components/translate-text";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { fullDate } from "@/lib/mail-date";
@@ -133,6 +134,7 @@ export function TicketDetail({
         {req.requester_name ?? "the tenant"}
       </p>
       <p className="whitespace-pre-line text-sm leading-[21px] text-slate-900">{req.description}</p>
+      <TranslateText text={`${req.title}\n\n${req.description}`} />
 
       {req.photoUrls.length > 0 && (
         <div className="flex flex-wrap gap-3">
@@ -202,6 +204,7 @@ export function TicketDetail({
           <div key={c.id} className="flex flex-col gap-0.5 rounded-[10px] bg-slate-50 px-3 py-2.5">
             <p className="text-xs font-semibold text-slate-900">{c.author}</p>
             <p className="text-[13px] text-slate-500">{c.body}</p>
+            <TranslateText text={c.body} />
           </div>
         ))}
       </div>

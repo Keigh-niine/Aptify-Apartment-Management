@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { TranslateText } from "@/components/translate-text";
 import { useToast } from "@/components/toast";
 import { createClient } from "@/lib/supabase/client";
 import { fullDate, mailDate } from "@/lib/mail-date";
@@ -90,6 +91,7 @@ export function MailInbox({ userId, items }: { userId: string; items: MailItem[]
         {opened.body && (
           <p className="whitespace-pre-line text-sm leading-[22px] text-slate-700">{opened.body}</p>
         )}
+        <TranslateText text={[opened.subject, opened.body].filter(Boolean).join("\n\n")} />
 
         {opened.action && (
           <Link
