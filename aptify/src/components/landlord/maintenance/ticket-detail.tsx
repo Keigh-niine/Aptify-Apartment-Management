@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { inputClass } from "@/components/landlord/units/ui";
+import { SpeechInput } from "@/components/speech-input";
 import { TranslateText } from "@/components/translate-text";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
@@ -211,15 +212,22 @@ export function TicketDetail({
 
       {commenting && (
         <div className="flex flex-col gap-2">
-          <textarea
-            autoFocus
-            rows={3}
-            aria-label="Write a comment"
-            placeholder="Write a message to the tenant"
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            className={`${inputClass()} resize-none`}
-          />
+          <label htmlFor="landlord-maintenance-comment" className="text-[13px] font-medium text-slate-900">
+            Add a comment
+          </label>
+          <SpeechInput value={comment} onChange={setComment} maxLength={1000} disabled={sending} multiline>
+            <textarea
+              autoFocus
+              rows={3}
+              id="landlord-maintenance-comment"
+              aria-label="Write a comment"
+              placeholder="Write a message to the tenant"
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              className={`${inputClass()} resize-none`}
+              style={{ paddingBottom: "3.5rem" }}
+            />
+          </SpeechInput>
           <div className="flex gap-2">
             <Button type="button" size="sm" onClick={sendComment} disabled={sending || !comment.trim()}>
               {sending ? "Sending…" : "Send"}

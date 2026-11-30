@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { inputClass } from "@/components/landlord/units/ui";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
+import { SpeechInput } from "@/components/speech-input";
 import {
   categories,
   MAX_PHOTOS,
@@ -185,18 +186,32 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
         noValidate
         className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-6"
       >
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium text-slate-900">Short title</span>
-          <input
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="request-title" className="text-[13px] font-medium text-slate-900">
+            Short title
+          </label>
+          <SpeechInput
             value={title}
+            onChange={(value) => {
+              setTitle(value);
+              setErrors((current) => ({ ...current, title: undefined }));
+            }}
             maxLength={120}
-            placeholder="e.g. Leaking kitchen faucet"
-            disabled={generating}
-            onChange={(e) => setTitle(e.target.value)}
-            className={inputClass(!!errors.title)}
-          />
+            disabled={generating || busy}
+          >
+            <input
+              id="request-title"
+              value={title}
+              maxLength={120}
+              placeholder="e.g. Leaking kitchen faucet"
+              disabled={generating}
+              onChange={(e) => setTitle(e.target.value)}
+              className={inputClass(!!errors.title)}
+              style={{ paddingRight: "3rem" }}
+            />
+          </SpeechInput>
           {errors.title && <span className="text-xs text-red-600">{errors.title}</span>}
-        </label>
+        </div>
 
         <div className="flex flex-col gap-2">
           <p className="text-[13px] font-medium text-slate-900">Category</p>
@@ -235,16 +250,31 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium text-slate-900">Describe the issue</span>
-          <textarea
-            rows={5}
+          <label htmlFor="request-description" className="text-[13px] font-medium text-slate-900">
+            Describe the issue
+          </label>
+          <SpeechInput
             value={description}
+            onChange={(value) => {
+              setDescription(value);
+              setErrors((current) => ({ ...current, description: undefined }));
+            }}
             maxLength={2000}
-            placeholder="e.g. Water is dripping under the kitchen sink whenever the faucet is running."
-            disabled={generating}
-            onChange={(e) => setDescription(e.target.value)}
-            className={`${inputClass(!!errors.description)} resize-y`}
-          />
+            disabled={generating || busy}
+            multiline
+          >
+            <textarea
+              id="request-description"
+              rows={5}
+              value={description}
+              maxLength={2000}
+              placeholder="e.g. Water is dripping under the kitchen sink whenever the faucet is running."
+              disabled={generating}
+              onChange={(e) => setDescription(e.target.value)}
+              className={`${inputClass(!!errors.description)} resize-y`}
+              style={{ paddingBottom: "3.5rem" }}
+            />
+          </SpeechInput>
           <Button
             type="button"
             variant="outline"
