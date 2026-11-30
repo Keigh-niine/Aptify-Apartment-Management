@@ -61,11 +61,33 @@ export async function POST(request: NextRequest) {
 
   const input = body as Record<string, unknown>;
   const text = typeof input.text === "string" ? input.text.trim() : "";
-  const language = TRANSLATION_LANGUAGES.find((item) => item.code === input.language);
-  if (!text || text.length > MAX_TRANSLATION_LENGTH || !language) {
+  if (!text || text.length > MAX_TRANSLATION_LENGTH) {
     return NextResponse.json(
-      { error: `Enter text (up to ${MAX_TRANSLATION_LENGTH} characters) and choose a supported language.` },
+      { error: `Enter text up to ${MAX_TRANSLATION_LENGTH} characters.` },
       { status: 400 }
+    );
+  }
+
+  const { data: profile, error: preferenceError } = await supabase
+    .from("profiles")
+    .select("translation_language")
+    .eq("id", user.id)
+    .single();
+
+  if (preferenceError || !profile) {
+    console.error("Could not load translation language preference:", preferenceError?.message ?? "Profile not found");
+    return NextResponse.json(
+      { error: "Couldn't load your translation language. Please try again." },
+      { status: 500 }
+    );
+  }
+
+  const language = TRANSLATION_LANGUAGES.find((item) => item.code === profile.translation_language);
+  if (!language) {
+    console.error("Unsupported translation language preference:", profile.translation_language);
+    return NextResponse.json(
+      { error: "Your saved translation language isn't supported. Please update it in Settings." },
+      { status: 500 }
     );
   }
 

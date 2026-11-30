@@ -1,7 +1,7 @@
-import { Building2, CreditCard, DoorOpen, House, ShieldCheck, User, Wallet, type LucideIcon } from "lucide-react";
+import { Building2, CreditCard, DoorOpen, House, Languages, ShieldCheck, User, Wallet, type LucideIcon } from "lucide-react";
 
 export type SettingsRole = "landlord" | "tenant";
-export type SectionSlug = "profile" | "security" | "property" | "property-info" | "units" | "gcash" | "maya";
+export type SectionSlug = "profile" | "security" | "translation-language" | "property" | "property-info" | "units" | "gcash" | "maya";
 export type SectionGroup = "Account" | "Property" | "Online payment";
 
 export type Section = {
@@ -30,6 +30,15 @@ export const sections: Record<SectionSlug, Section> = {
     hub: "Change your password or delete your account",
     intro: "Protect your account by keeping a strong password. You can also permanently delete your account here.",
     icon: ShieldCheck,
+    group: "Account",
+    related: ["profile"],
+  },
+  "translation-language": {
+    slug: "translation-language",
+    title: "Language used for translation",
+    hub: "Choose the language translated messages are shown in",
+    intro: "Choose the language you want messages translated into. This applies whenever you use Translate.",
+    icon: Languages,
     group: "Account",
     related: ["profile"],
   },
@@ -83,8 +92,8 @@ export const sections: Record<SectionSlug, Section> = {
 };
 
 const bySlugForRole: Record<SettingsRole, SectionSlug[]> = {
-  landlord: ["profile", "security", "property", "units", "gcash", "maya"],
-  tenant: ["profile", "security", "property-info"],
+  landlord: ["profile", "security", "translation-language", "property", "units", "gcash", "maya"],
+  tenant: ["profile", "security", "translation-language", "property-info"],
 };
 
 export const groupOrder: SectionGroup[] = ["Account", "Property", "Online payment"];

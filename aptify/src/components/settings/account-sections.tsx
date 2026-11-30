@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { AccountCard } from "./account-card";
+import { TranslationLanguageCard } from "./translation-language-card";
 import { PasswordCard } from "./password-card";
 import { ProfileCard } from "./profile-card";
 
@@ -32,6 +33,31 @@ export async function ProfileSection({
       }}
     />
   );
+}
+
+export async function TranslationLanguageSection({
+  supabase,
+  userId,
+}: {
+  supabase: Supabase;
+  userId: string;
+}) {
+  const { data: profile, error } = await supabase
+    .from("profiles")
+    .select("translation_language")
+    .eq("id", userId)
+    .single();
+
+  if (error || !profile) {
+    console.error("Could not load translation language preference:", error?.message ?? "Profile not found");
+    return (
+      <p role="alert" className="rounded-xl bg-red-100 p-4 text-sm font-medium text-red-800">
+        Couldn&apos;t load your translation language. Please refresh the page and try again.
+      </p>
+    );
+  }
+
+  return <TranslationLanguageCard userId={userId} initialLanguage={profile.translation_language} />;
 }
 
 // The Security page: password, then the delete-account action

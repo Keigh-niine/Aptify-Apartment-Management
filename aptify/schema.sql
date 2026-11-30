@@ -50,6 +50,8 @@ create table profiles (
   first_name  text not null check (length(trim(first_name)) > 0),
   last_name   text not null check (length(trim(last_name))  > 0),
   phone       text,
+  translation_language text not null default 'fil'
+    check (translation_language in ('ar','zh','en','fr','de','hi','ja','ko','fil','pt','ru','es','vi')),
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()
 );
