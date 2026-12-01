@@ -2,7 +2,7 @@
 
 import { X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { inputClass } from "@/components/landlord/units/ui";
 import { SpeechInput } from "@/components/speech-input";
 import { TranslateText } from "@/components/translate-text";
@@ -19,6 +19,13 @@ import {
 } from "@/lib/maintenance";
 import { createClient } from "@/lib/supabase/client";
 import { ago } from "@/lib/time";
+
+function minimumVisitTime() {
+  const min = new Date();
+  if (min.getSeconds() || min.getMilliseconds()) min.setMinutes(min.getMinutes() + 1);
+  min.setSeconds(0, 0);
+  return toLocalInput(min.toISOString());
+}
 
 // The overlay for one request. The landlord's only job here is to assign staff.
 // Marking a request as resolved is done by the tenant.
@@ -44,11 +51,18 @@ export function TicketDetail({
   const [staffId, setStaffId] = useState(req.technician_id ?? "");
   const [visit, setVisit] = useState(req.visit_at ? toLocalInput(req.visit_at) : "");
   const [error, setError] = useState<string | null>(null);
+  const [visitError, setVisitError] = useState<string | null>(null);
+  const [minVisit, setMinVisit] = useState(minimumVisitTime);
   const [saving, setSaving] = useState(false);
 
   const [commenting, setCommenting] = useState(false);
   const [comment, setComment] = useState("");
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    const timer = setInterval(() => setMinVisit(minimumVisitTime()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const badge = urgencyBadge[req.urgency];
 
@@ -59,8 +73,13 @@ export function TicketDetail({
 
   async function assign() {
     setError(null);
+    setVisitError(null);
     if (!staffId) {
       setError("Pick who to assign this request to.");
+      return;
+    }
+    if (visit && visit < minimumVisitTime()) {
+      setVisitError("Choose the current time or a future time.");
       return;
     }
 
@@ -190,9 +209,15 @@ export function TicketDetail({
             <input
               type="datetime-local"
               value={visit}
-              onChange={(e) => setVisit(e.target.value)}
+              min={minVisit}
+              onChange={(e) => {
+                setVisit(e.target.value);
+                setVisitError(null);
+              }}
+              aria-invalid={!!visitError}
               className={inputClass()}
             />
+            {visitError && <span className="text-xs text-red-600">{visitError}</span>}
           </label>
         </>
       )}
