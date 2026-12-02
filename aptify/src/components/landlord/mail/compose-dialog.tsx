@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { TicketDialog } from "@/components/landlord/maintenance/ticket-dialog";
 import { inputClass } from "@/components/landlord/units/ui";
+import { SpeechInput } from "@/components/speech-input";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import type { AnnouncementRow, UnitOption } from "@/lib/announcements";
@@ -100,31 +101,43 @@ export function ComposeDialog({
           </button>
         </div>
 
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium text-slate-900">Title</span>
-          <input
-            autoFocus
-            value={title}
-            maxLength={120}
-            placeholder="e.g. Water interruption on Saturday"
-            onChange={(e) => setTitle(e.target.value)}
-            className={inputClass(!!errors.title)}
-          />
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[13px] font-medium text-slate-900">Title</label>
+          <SpeechInput value={title} onChange={setTitle} maxLength={120} disabled={saving !== null}>
+            <input
+              autoFocus
+              value={title}
+              maxLength={120}
+              placeholder="e.g. Water interruption on Saturday"
+              onChange={(e) => setTitle(e.target.value)}
+              className={inputClass(!!errors.title)}
+              style={{ paddingRight: "3rem" }}
+            />
+          </SpeechInput>
           {errors.title && <span className="text-xs text-red-600">{errors.title}</span>}
-        </label>
+        </div>
 
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium text-slate-900">Message</span>
-          <textarea
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[13px] font-medium text-slate-900">Message</label>
+          <SpeechInput
             value={message}
+            onChange={setMessage}
             maxLength={2000}
-            rows={6}
-            placeholder="Write your message to tenants"
-            onChange={(e) => setMessage(e.target.value)}
-            className={`${inputClass(!!errors.message)} resize-y`}
-          />
+            disabled={saving !== null}
+            multiline
+          >
+            <textarea
+              value={message}
+              maxLength={2000}
+              rows={6}
+              placeholder="Write your message to tenants"
+              onChange={(e) => setMessage(e.target.value)}
+              className={`${inputClass(!!errors.message)} resize-y`}
+              style={{ paddingBottom: "3.5rem" }}
+            />
+          </SpeechInput>
           {errors.message && <span className="text-xs text-red-600">{errors.message}</span>}
-        </label>
+        </div>
 
         <div className="flex flex-col gap-2">
           <p className="text-[13px] font-medium text-slate-900">Send to</p>
