@@ -233,7 +233,7 @@ export default async function OverviewPage() {
           }
           title={ledger && overdueRows.length > 0 ? formatPeso(overdueAmount) : undefined}
         />
-        <Stat value={String(o.pending_cash)} label="Pending cash" />
+        <Stat value={unpaidRes.error ? "—" : String(pendingPayments.length)} label="Pending payments" />
         <Stat value={String(o.open_repairs)} label="Open repairs" />
         <Stat
           value={occupied === null || totalUnits === null ? "—" : `${occupied}/${totalUnits}`}
