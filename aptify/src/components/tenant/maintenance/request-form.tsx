@@ -48,7 +48,6 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
-  const [generating, setGenerating] = useState(false);
 
   function addFiles(list: FileList | null) {
     if (!list) return;
@@ -80,43 +79,6 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
       if (gone) URL.revokeObjectURL(gone.url);
       return list.filter((p) => p.id !== id);
     });
-  }
-
-  async function generateDescription() {
-    const requestTitle = title.trim();
-    if (!requestTitle) return;
-
-    setGenerating(true);
-    try {
-      const response = await fetch("/api/tenant/maintenance/description", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: requestTitle, category, urgency }),
-      });
-      const result: { description?: unknown; error?: unknown } = await response.json();
-
-      if (!response.ok) {
-        toast(
-          "err",
-          typeof result.error === "string"
-            ? result.error
-            : "Couldn't write a description. Please try again."
-        );
-        return;
-      }
-
-      if (typeof result.description !== "string" || !result.description.trim()) {
-        toast("err", "The AI returned an empty description. Please try again.");
-        return;
-      }
-
-      setDescription(result.description.trim());
-      setErrors((current) => ({ ...current, description: undefined }));
-    } catch {
-      toast("err", "Couldn't reach the AI service. Please try again.");
-    } finally {
-      setGenerating(false);
-    }
   }
 
   async function submit(e: React.FormEvent) {
@@ -197,14 +159,14 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
               setErrors((current) => ({ ...current, title: undefined }));
             }}
             maxLength={120}
-            disabled={generating || busy}
+            disabled={busy}
           >
             <input
               id="request-title"
               value={title}
               maxLength={120}
               placeholder="e.g. Leaking kitchen faucet"
-              disabled={generating}
+              disabled={busy}
               onChange={(e) => setTitle(e.target.value)}
               className={inputClass(!!errors.title)}
               style={{ paddingRight: "3rem" }}
@@ -221,7 +183,7 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
                 key={c.value}
                 type="button"
                 aria-pressed={category === c.value}
-                disabled={generating}
+                disabled={busy}
                 onClick={() => setCategory(c.value)}
                 className={chip(category === c.value)}
               >
@@ -239,7 +201,7 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
                 key={u.value}
                 type="button"
                 aria-pressed={urgency === u.value}
-                disabled={generating}
+                disabled={busy}
                 onClick={() => setUrgency(u.value)}
                 className={chip(urgency === u.value)}
               >
@@ -260,7 +222,7 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
               setErrors((current) => ({ ...current, description: undefined }));
             }}
             maxLength={2000}
-            disabled={generating || busy}
+            disabled={busy}
             multiline
           >
             <textarea
@@ -269,25 +231,12 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
               value={description}
               maxLength={2000}
               placeholder="e.g. Water is dripping under the kitchen sink whenever the faucet is running."
-              disabled={generating}
+              disabled={busy}
               onChange={(e) => setDescription(e.target.value)}
               className={`${inputClass(!!errors.description)} resize-y`}
               style={{ paddingBottom: "3.5rem" }}
             />
           </SpeechInput>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={!title.trim() || generating || busy}
-            onClick={generateDescription}
-            className="self-start"
-          >
-            {generating ? "Writing description…" : "Write description with AI"}
-          </Button>
-          {!title.trim() && (
-            <span className="text-xs text-slate-500">Add a title to enable AI writing.</span>
-          )}
           {errors.description && <span className="text-xs text-red-600">{errors.description}</span>}
         </div>
 
@@ -354,7 +303,7 @@ export function RequestForm({ unitId, userId }: { unitId: string; userId: string
         </label>
 
         <div className="flex gap-2.5">
-          <Button type="submit" disabled={busy || generating}>
+          <Button type="submit" disabled={busy}>
             {busy ? "Sending…" : "Submit request"}
           </Button>
           <Link

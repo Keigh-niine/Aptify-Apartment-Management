@@ -11,7 +11,6 @@ and [Supabase](https://supabase.com) (Postgres, Auth, Storage).
 
 - Node.js 20 or newer
 - A Supabase project
-- (Optional) A Google AI Studio API key for AI maintenance descriptions
 
 ## Setup
 
@@ -46,8 +45,6 @@ cp .env.example .env.local
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Supabase > Project Settings > API |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Same page. Safe to expose to the browser. |
-| `GEMINI_API_KEY` | No | Server-only. Never prefix with `NEXT_PUBLIC_`. Without it, AI maintenance descriptions are unavailable. |
-| `GEMINI_MODEL` | No | Defaults to `gemini-3.1-flash-lite` for AI maintenance descriptions. |
 
 Restart the dev server after changing environment variables.
 
@@ -87,17 +84,6 @@ hardening.sql     Security patch for permissions and storage policies
 Access control lives in two places: `src/proxy.ts` redirects signed-out users, and Supabase
 row-level security enforces what each signed-in user can read and write.
 
-## AI maintenance descriptions
-
-Tenant maintenance requests can use Google Gemini to draft a description from the request
-title, category, and urgency. Create an API key in Google AI Studio and set `GEMINI_API_KEY`
-(see the table above). Tenants can review and edit the generated description before submitting.
-
-The route (`/api/tenant/maintenance/description`) requires a signed-in tenant with an active
-lease and limits each user to 10 requests per 10 minutes. The limiter is in memory, so on
-serverless hosting each instance counts separately. For a strict cap, move it to the database
-or a shared store such as Upstash Redis.
-
 ## Speech-to-text
 
 Tenants and landlords can dictate maintenance request titles and descriptions, maintenance
@@ -121,7 +107,6 @@ download. The input limit is 5,000 characters. Existing preferences for other ta
 must be changed to English or Filipino in Settings. There is no per-10-minute translation limit.
 
 Transformers.js runs these models in-browser; the Vercel AI SDK is not used for these features.
-AI maintenance descriptions continue to use the server-side Gemini integration described above.
 
 ## Deployment
 
