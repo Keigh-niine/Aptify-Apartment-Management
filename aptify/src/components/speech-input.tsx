@@ -5,13 +5,14 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
+import { transcribeOnDevice, type LocalModelProgress } from "@/lib/local-ai";
 
 const SAMPLE_RATE = 16_000;
 const MAX_RECORDING_MS = 45_000;
 
 type Phase = "idle" | "recording" | "transcribing";
 
-function toWav(audio: AudioBuffer) {
+function resampleAudio(audio: AudioBuffer) {
   const sampleCount = Math.ceil((audio.length * SAMPLE_RATE) / audio.sampleRate);
   const samples = new Float32Array(sampleCount);
   const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
@@ -28,31 +29,7 @@ function toWav(audio: AudioBuffer) {
     samples[i] = sample / channels.length;
   }
 
-  const wav = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(wav);
-  const writeText = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
-  };
-  writeText(0, "RIFF");
-  view.setUint32(4, wav.byteLength - 8, true);
-  writeText(8, "WAVE");
-  writeText(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, SAMPLE_RATE, true);
-  view.setUint32(28, SAMPLE_RATE * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeText(36, "data");
-  view.setUint32(40, samples.length * 2, true);
-
-  for (let i = 0; i < samples.length; i++) {
-    const sample = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(44 + i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-  }
-
-  return new Blob([wav], { type: "audio/wav" });
+  return samples;
 }
 
 export function SpeechInput({
@@ -72,6 +49,7 @@ export function SpeechInput({
 }) {
   const toast = useToast();
   const [phase, setPhase] = useState<Phase>("idle");
+  const [progress, setProgress] = useState<LocalModelProgress | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const timer = useRef<number | null>(null);
   const cancelled = useRef(false);
@@ -89,37 +67,28 @@ export function SpeechInput({
 
   async function transcribe(chunks: Blob[], mimeType: string) {
     setPhase("transcribing");
+    setProgress(null);
     let audioContext: AudioContext | null = null;
     try {
       const recording = new Blob(chunks, { type: mimeType });
       audioContext = new AudioContext();
       const decoded = await audioContext.decodeAudioData(await recording.arrayBuffer());
-      const audio = toWav(decoded);
-      if (audio.size === 0 || audio.size > 4 * 1024 * 1024) {
+      const samples = resampleAudio(decoded);
+      if (samples.byteLength === 0 || samples.byteLength > 4 * 1024 * 1024) {
         toast("err", "That recording is too large. Please record a shorter message.");
         return;
       }
 
-      const form = new FormData();
-      form.set("audio", audio, "speech.wav");
       const controller = new AbortController();
       requestController.current = controller;
-      const response = await fetch("/api/speech-to-text", {
-        method: "POST",
-        body: form,
-        signal: controller.signal,
-      });
-      const result: { transcript?: unknown; error?: unknown } = await response.json();
+      const transcript = await transcribeOnDevice(
+        samples,
+        setProgress,
+        controller.signal
+      );
       requestController.current = null;
 
-      if (!response.ok) {
-        toast(
-          "err",
-          typeof result.error === "string" ? result.error : "Couldn't transcribe your recording. Please try again."
-        );
-        return;
-      }
-      if (typeof result.transcript !== "string" || !result.transcript.trim()) {
+      if (!transcript.trim()) {
         toast("err", "No speech was detected. Please try again.");
         return;
       }
@@ -131,14 +100,15 @@ export function SpeechInput({
         toast("err", "This field has reached its character limit.");
         return;
       }
-      const transcript = result.transcript.trim();
-      if (transcript.length > available) {
+      const trimmedTranscript = transcript.trim();
+      if (trimmedTranscript.length > available) {
         toast("info", "Some words were omitted because this field reached its character limit.");
       }
-      onChange(`${prefix}${separator}${transcript.slice(0, available)}`);
-    } catch {
+      onChange(`${prefix}${separator}${trimmedTranscript.slice(0, available)}`);
+    } catch (error) {
       if (!cancelled.current) {
-        toast("err", "Couldn't transcribe your recording. Check your microphone and try again.");
+        console.error("On-device speech transcription failed.", error);
+        toast("err", "Couldn't transcribe your recording. Check your connection and try again.");
       }
     } finally {
       if (audioContext && audioContext.state !== "closed") {
@@ -146,7 +116,10 @@ export function SpeechInput({
           console.error("Could not close the audio context.", error);
         });
       }
-      if (!cancelled.current) setPhase("idle");
+      if (!cancelled.current) {
+        setPhase("idle");
+        setProgress(null);
+      }
     }
   }
 
@@ -234,8 +207,10 @@ export function SpeechInput({
         {phase === "recording"
           ? "Recording… select Stop recording when finished."
           : phase === "transcribing"
-            ? "Audio is being sent to Google Gemini for transcription."
-            : "Audio is sent to Google Gemini for transcription."}
+            ? progress?.status === "download"
+              ? `Downloading the speech model${progress.percent === null ? "…" : `… ${progress.percent}%`}`
+              : "Transcribing on this device…"
+            : "Audio stays on this device. First use downloads a speech model."}
       </span>
     </div>
   );

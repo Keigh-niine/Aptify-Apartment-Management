@@ -5,7 +5,11 @@ import { useState } from "react";
 import { useToast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
-import { TRANSLATION_LANGUAGES, type TranslationLanguageCode } from "@/lib/translation";
+import {
+  isTranslationLanguageCode,
+  TRANSLATION_LANGUAGES,
+  type TranslationLanguageCode,
+} from "@/lib/translation";
 import { SettingsCard } from "./settings-card";
 
 export function TranslationLanguageCard({
@@ -13,12 +17,15 @@ export function TranslationLanguageCard({
   initialLanguage,
 }: {
   userId: string;
-  initialLanguage: TranslationLanguageCode;
+  initialLanguage: string;
 }) {
   const router = useRouter();
   const toast = useToast();
-  const [language, setLanguage] = useState(initialLanguage);
+  const [language, setLanguage] = useState<TranslationLanguageCode>(
+    isTranslationLanguageCode(initialLanguage) ? initialLanguage : "fil"
+  );
   const [saving, setSaving] = useState(false);
+  const hasUnsupportedSavedLanguage = !isTranslationLanguageCode(initialLanguage);
 
   async function saveLanguage() {
     setSaving(true);
@@ -59,8 +66,17 @@ export function TranslationLanguageCard({
           </option>
         ))}
       </select>
+      {hasUnsupportedSavedLanguage && (
+        <p className="text-sm text-amber-800">
+          Your saved language isn&apos;t available for on-device translation. Choose English or Filipino and save.
+        </p>
+      )}
       <div>
-        <Button type="button" onClick={saveLanguage} disabled={saving || language === initialLanguage}>
+        <Button
+          type="button"
+          onClick={saveLanguage}
+          disabled={saving || (!hasUnsupportedSavedLanguage && language === initialLanguage)}
+        >
           {saving ? "Saving…" : "Save changes"}
         </Button>
       </div>

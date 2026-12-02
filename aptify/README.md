@@ -46,9 +46,8 @@ cp .env.example .env.local
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Supabase > Project Settings > API |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Same page. Safe to expose to the browser. |
-| `GEMINI_API_KEY` | No | Server-only. Never prefix with `NEXT_PUBLIC_`. Without it, AI description, translation, and speech-to-text features are unavailable. |
-| `GEMINI_MODEL` | No | Defaults to `gemini-3.1-flash-lite`. |
-| `GEMINI_TRANSCRIPTION_MODEL` | No | Speech-to-text model. Defaults to `gemini-3.5-transcribe`. |
+| `GEMINI_API_KEY` | No | Server-only. Never prefix with `NEXT_PUBLIC_`. Without it, AI maintenance descriptions are unavailable. |
+| `GEMINI_MODEL` | No | Defaults to `gemini-3.1-flash-lite` for AI maintenance descriptions. |
 
 Restart the dev server after changing environment variables.
 
@@ -102,24 +101,27 @@ or a shared store such as Upstash Redis.
 ## Speech-to-text
 
 Tenants and landlords can dictate maintenance request titles and descriptions, maintenance
-comments, and announcement titles and messages. Audio is recorded for up to 45 seconds, converted
-to WAV in the browser, and sent to the server for transcription with the configured Gemini model.
-The signed-in user must have an active lease or own a property. Audio is sent to Google Gemini
-only after the user selects **Dictate**; the transcript is added to the field and can be edited
-before saving. This feature requires `GEMINI_API_KEY`. Set the server-only
-`GEMINI_TRANSCRIPTION_MODEL` environment variable to select a different transcription model;
-it defaults to `gemini-3.5-transcribe`.
-
-The `/api/speech-to-text` route accepts recordings up to 4 MB and limits each user to 10
-transcriptions per 10 minutes (per server instance).
+comments, and announcement titles and messages. Audio is recorded for up to 45 seconds and
+transcribed in a browser worker using Transformers.js and the quantized
+[Whisper tiny model](https://huggingface.co/Xenova/whisper-tiny). Audio is not uploaded for
+transcription. The model is downloaded from Hugging Face on first use and cached by the browser;
+transcription speed depends on the device. There is no per-10-minute transcription limit; the
+45-second maximum recording duration remains.
 
 ## Translating mail and maintenance text
 
 Signed-in landlords and tenants can translate opened mail, maintenance request titles and
-descriptions, and comments into a supported language. Translation is on demand and does not
-change the saved message. The selected text is sent to Google Gemini, so the interface explains
-this before a translation is requested. The `/api/translate` route limits input to 5,000
-characters and allows 20 requests per user per 10 minutes (per server instance).
+descriptions, and comments into English or Filipino. Users select the source language, and
+translation runs in a browser worker with quantized
+[English-to-Filipino](https://huggingface.co/HackitzLabs/opus-mt-en-tl) and
+[Filipino-to-English](https://huggingface.co/HackitzLabs/opus-mt-tl-en) OPUS-MT models (Apache 2.0).
+The selected text is not uploaded for translation. The first translation in each direction
+downloads about 105 MB of model weights from Hugging Face; the browser caches each model after
+download. The input limit is 5,000 characters. Existing preferences for other target languages
+must be changed to English or Filipino in Settings. There is no per-10-minute translation limit.
+
+Transformers.js runs these models in-browser; the Vercel AI SDK is not used for these features.
+AI maintenance descriptions continue to use the server-side Gemini integration described above.
 
 ## Deployment
 
